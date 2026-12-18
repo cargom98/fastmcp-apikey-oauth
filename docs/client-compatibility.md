@@ -330,6 +330,12 @@ Remote agents that cannot open a browser on the user's machine, or that cannot r
 
 Client-specific file paths, secret stores, and bug numbers for clients not covered above are **TBD / needs E2E verification** until an official page or a test log supports them.
 
+## Phase 1 automated coverage
+
+The pytest suite in this repository is the generic OAuth 2.1 client from the matrix. It checks `401` plus `WWW-Authenticate`, RFC 9728 and RFC 8414 discovery, Dynamic Client Registration, PKCE `S256` success and failure, CSRF, `redirect_uri` mismatch, `validate_key`, token exchange, refresh rotation with the grace window, `get_api_key()` inside a tool call, Kiro's four default scopes, and an issuer string with no added trailing slash. It runs against `mcp` 2.3 `MCPServer`, `mcp` 1.x `FastMCP`, and standalone FastMCP 4.2.
+
+Kiro, Cursor, VS Code, Claude Code, Claude Desktop, and Windsurf were not installed in that run. Their checklist rows stay **TBD / needs E2E verification**. A skipped GUI client is not a pass.
+
 ## Maintaining this document
 
 When a vendor page and this matrix disagree, the vendor page wins. Update the matrix in the same change as any code that depends on the new behavior. Leave a cell as TBD rather than guessing. Kiro issue numbers in this document are the ones identified while reviewing Kiro; they are not a general bug tracker for other IDEs.

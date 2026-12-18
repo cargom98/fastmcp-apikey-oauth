@@ -2,7 +2,15 @@
 
 Drop-in Python library that turns any HTTP [FastMCP](https://gofastmcp.com/docs/servers/auth/authentication) or official Python MCP server into an OAuth 2.1 authorization server whose browser sign-in collects an **API key**. The IDE or agent stores the OAuth access token (and, when issued, the refresh token). `mcp.json` holds the server URL.
 
-This repository is the specification. No installable package is published yet. The snippets below are the public API in [`docs/spec/01-api-design.md`](docs/spec/01-api-design.md). Versions this spec is written against: MCP authorization [2026-07-28](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/docs/specification/2026-07-28/basic/authorization), PyPI `mcp` 2.3.0, PyPI `fastmcp` 4.2.10.
+Phase 1 is implemented in this repository and is not published to PyPI. Install it from a checkout. The snippets below are the public API in [`docs/spec/01-api-design.md`](docs/spec/01-api-design.md). Versions this spec is written against: MCP authorization [2026-07-28](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/docs/specification/2026-07-28/basic/authorization), PyPI `mcp` 2.3.0, PyPI `fastmcp` 4.2.10.
+
+```bash
+pip install -e '.[fastmcp]'   # or '.[mcp]' for the official SDK
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+export FERNET_KEY='the-printed-value'
+```
+
+`FERNET_KEY` wraps tokens. It is not an API key and it does not go in `mcp.json`. Omitting both `fernet_keys` and `token_store` is refused: there is no plaintext key store.
 
 ## Zero API keys in `mcp.json`
 
@@ -60,6 +68,8 @@ Use a standalone proxy when the MCP server is not yours. Use this library when y
 FastMCP attaches a full authorization server by subclassing `OAuthProvider` and passing `base_url` ([auth overview](https://gofastmcp.com/docs/servers/auth/authentication)). The adapter is that subclass.
 
 ```python
+import os
+
 from fastmcp import FastMCP
 from fastmcp_apikey_oauth import get_api_key
 from fastmcp_apikey_oauth.fastmcp import ApiKeyOAuthProvider
@@ -73,6 +83,7 @@ mcp = FastMCP(
     auth=ApiKeyOAuthProvider(
         base_url="http://127.0.0.1:8000",
         validate_key=validate_key,
+        fernet_keys=[os.environ["FERNET_KEY"]],
     ),
 )
 
@@ -84,15 +95,18 @@ async def search(query: str) -> str:
 
 ### Official `mcp` SDK 2.x (`MCPServer`)
 
-`mcp` 2.3.0 renamed `FastMCP` to `MCPServer` ([migration guide](https://py.sdk.modelcontextprotocol.io/migration/)). Current resource-server guidance prefers an external authorization server ([authorization](https://py.sdk.modelcontextprotocol.io/run/authorization/)). The embedded `auth_server_provider=` argument still works and is the hook this library uses, together with `token_verifier=` and `auth=`. Unauthenticated routes such as the key form go through `@mcp.custom_route`.
+`mcp` 2.3.0 renamed `FastMCP` to `MCPServer` ([migration guide](https://py.sdk.modelcontextprotocol.io/migration/)). Current resource-server guidance prefers an external authorization server ([authorization](https://py.sdk.modelcontextprotocol.io/run/authorization/)). The embedded `auth_server_provider=` argument is the hook this library uses, together with `auth=`. `mcp` 2.3.0 and 1.30 reject passing `token_verifier=` in the same constructor. The SDK calls `load_access_token` for bearer checks, which is what sets `get_api_key()`. Unauthenticated routes such as the key form go through `@mcp.custom_route`.
+
+`finalize_app` rewrites discovery so the issuer string matches `base_url` exactly. `mcp` 1.x `AuthSettings` would otherwise add a trailing slash. It also drops `offline_access` from advertised scopes after Dynamic Client Registration has been allowed to accept that scope.
 
 ```python
+import os
+
+import uvicorn
 from mcp.server import MCPServer
-from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
-from pydantic import AnyHttpUrl
 
 from fastmcp_apikey_oauth import get_api_key
-from fastmcp_apikey_oauth.mcp import ApiKeyOAuthProvider, mount_key_form
+from fastmcp_apikey_oauth.mcp import ApiKeyOAuthProvider, finalize_app, mount_key_form
 
 async def validate_key(api_key: str) -> None:
     ...
@@ -100,21 +114,13 @@ async def validate_key(api_key: str) -> None:
 provider = ApiKeyOAuthProvider(
     base_url="http://127.0.0.1:8000",
     validate_key=validate_key,
+    fernet_keys=[os.environ["FERNET_KEY"]],
 )
 
 mcp = MCPServer(
     "catalog",
     auth_server_provider=provider,
-    token_verifier=provider.token_verifier(),
-    auth=AuthSettings(
-        issuer_url=AnyHttpUrl("http://127.0.0.1:8000"),
-        resource_server_url=AnyHttpUrl("http://127.0.0.1:8000/mcp"),
-        client_registration_options=ClientRegistrationOptions(
-            enabled=True,
-            valid_scopes=["openid", "email", "profile", "offline_access"],
-        ),
-        validate_token_resource=True,
-    ),
+    auth=provider.auth_settings(),
 )
 mount_key_form(mcp, provider)
 
@@ -122,26 +128,16 @@ mount_key_form(mcp, provider)
 async def search(query: str) -> str:
     api_key = get_api_key()
     ...
+
+app = finalize_app(mcp.streamable_http_app(), provider)
+uvicorn.run(app, host="127.0.0.1", port=8000)
 ```
 
 `AuthSettings` preserves a path-less URL with no added trailing slash (`url_preserve_empty_path` in `mcp` 2.3.0 `settings.py`). Pass the same issuer string everywhere. A one-character mismatch aborts discovery in clients that compare issuers exactly.
 
 ### Official `mcp` SDK 1.x (`FastMCP`)
 
-The 1.x class is `FastMCP`, imported from `mcp.server.fastmcp`. The migration guide states that `auth`, `token_verifier`, and `auth_server_provider` carry over to `MCPServer`. Construct `FastMCP` with the same three arguments and call `mount_key_form` the same way.
-
-```python
-from mcp.server.fastmcp import FastMCP
-from fastmcp_apikey_oauth.mcp import ApiKeyOAuthProvider, mount_key_form
-
-mcp = FastMCP(
-    "catalog",
-    auth_server_provider=provider,
-    token_verifier=provider.token_verifier(),
-    auth=auth_settings,
-)
-mount_key_form(mcp, provider)
-```
+The 1.x class is `FastMCP`, imported from `mcp.server.fastmcp`. Construct it with `auth_server_provider` and `auth` only — 1.30 raises if `token_verifier` is passed as well — then call `mount_key_form` and `finalize_app` the same way. `streamable_http_app()` on 1.x takes no keyword arguments; stateless mode is a setting on the server.
 
 Run the server over Streamable HTTP. MCP authorization applies to HTTP transports. stdio servers are out of scope. See [Architecture](docs/architecture.md).
 

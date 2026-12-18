@@ -1,0 +1,141 @@
+"""Public configuration for ``ApiKeyOAuthProvider``."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import TYPE_CHECKING, Literal
+
+from fastmcp_apikey_oauth.urls import default_resource_url, validate_base_url, validate_resource_url
+
+if TYPE_CHECKING:
+    from fastmcp_apikey_oauth.store import TokenStore
+
+ValidateKey = Callable[[str], Awaitable[None] | None]
+
+DEFAULT_ACCEPTED_SCOPES = frozenset({"openid", "email", "profile", "offline_access"})
+_MAX_AUTH_CODE_TTL = timedelta(seconds=300)
+_DEFAULT_TXN_TTL = timedelta(minutes=10)
+
+
+@dataclass(frozen=True)
+class FormOptions:
+    """Text shown on ``/connect``. Every value is HTML-escaped. There is no raw HTML slot."""
+
+    title: str = "Connect an API key"
+    instructions: str = "The key is stored by this server's token layer. It is not written into your MCP config."
+    key_label: str = "API key"
+    submit_label: str = "Connect"
+
+
+@dataclass(frozen=True)
+class RateLimit:
+    """Failed ``validate_key`` calls per client IP. Phase 1 keeps the counter in memory."""
+
+    max_failures: int = 5
+    window: timedelta = timedelta(minutes=10)
+
+
+@dataclass(frozen=True)
+class ApiKeyOAuthConfig:
+    """Resolved provider settings. Adapters store this on the provider."""
+
+    base_url: str
+    validate_key: ValidateKey
+    token_store: TokenStore | None
+    fernet_keys: tuple[str, ...]
+    resource_url: str
+    access_token_ttl: timedelta
+    refresh_token_ttl: timedelta
+    auth_code_ttl: timedelta
+    txn_ttl: timedelta
+    refresh_token_rotation: Literal["rotate", "reuse"]
+    refresh_reuse_grace: timedelta
+    accepted_scopes: frozenset[str]
+    form: FormOptions
+    rate_limit: RateLimit
+
+    @property
+    def option_a(self) -> bool:
+        """Opaque tokens in ``token_store``. Otherwise tokens are Fernet ciphertext."""
+
+        return self.token_store is not None
+
+    @property
+    def advertised_scopes(self) -> list[str]:
+        """Scopes listed in metadata. ``offline_access`` is accepted but not advertised."""
+
+        return sorted(scope for scope in self.accepted_scopes if scope != "offline_access")
+
+
+def parse_provider_args(
+    *,
+    base_url: str,
+    validate_key: ValidateKey,
+    token_store: TokenStore | None = None,
+    fernet_keys: Sequence[str] | None = None,
+    resource_url: str | None = None,
+    access_token_ttl: timedelta = timedelta(hours=1),
+    refresh_token_ttl: timedelta = timedelta(days=30),
+    auth_code_ttl: timedelta = timedelta(seconds=60),
+    refresh_token_rotation: Literal["rotate", "reuse"] = "rotate",
+    refresh_reuse_grace: timedelta = timedelta(seconds=30),
+    accepted_scopes: frozenset[str] | None = None,
+    form: FormOptions | None = None,
+    rate_limit: RateLimit | None = None,
+) -> ApiKeyOAuthConfig:
+    """Validate constructor arguments. The issuer string is not rewritten."""
+
+    if not callable(validate_key):
+        raise TypeError("validate_key must be a callable")
+    issuer = validate_base_url(base_url)
+    resource = validate_resource_url(resource_url or default_resource_url(issuer), issuer)
+    keys = tuple(fernet_keys or ())
+    if token_store is None and not keys:
+        raise ValueError(
+            "Pass fernet_keys for stateless tokens, or token_store and fernet_keys "
+            "for an opaque encrypted store. There is no plaintext API-key store."
+        )
+    if token_store is not None and not keys:
+        raise ValueError("token_store requires fernet_keys. The core encrypts the API key before the store sees it.")
+    if any(not isinstance(key, str) or not key for key in keys):
+        raise ValueError("fernet_keys must be url-safe base64 Fernet keys")
+    if refresh_token_rotation not in {"rotate", "reuse"}:
+        raise ValueError("refresh_token_rotation must be 'rotate' or 'reuse'")
+    _require_positive("access_token_ttl", access_token_ttl)
+    _require_positive("refresh_token_ttl", refresh_token_ttl)
+    _require_positive("auth_code_ttl", auth_code_ttl)
+    if auth_code_ttl > _MAX_AUTH_CODE_TTL:
+        raise ValueError("auth_code_ttl must not exceed 300 seconds")
+    if refresh_reuse_grace < timedelta(0):
+        raise ValueError("refresh_reuse_grace must not be negative")
+    limit = rate_limit or RateLimit()
+    if limit.max_failures < 1:
+        raise ValueError("rate_limit.max_failures must be at least 1")
+    if limit.window <= timedelta(0):
+        raise ValueError("rate_limit.window must be positive")
+    scopes = DEFAULT_ACCEPTED_SCOPES if accepted_scopes is None else frozenset(accepted_scopes)
+    if any(not scope or " " in scope for scope in scopes):
+        raise ValueError("accepted_scopes entries must be non-empty and must not contain spaces")
+    return ApiKeyOAuthConfig(
+        base_url=issuer,
+        validate_key=validate_key,
+        token_store=token_store,
+        fernet_keys=keys,
+        resource_url=resource,
+        access_token_ttl=access_token_ttl,
+        refresh_token_ttl=refresh_token_ttl,
+        auth_code_ttl=auth_code_ttl,
+        txn_ttl=_DEFAULT_TXN_TTL,
+        refresh_token_rotation=refresh_token_rotation,
+        refresh_reuse_grace=refresh_reuse_grace,
+        accepted_scopes=scopes,
+        form=form or FormOptions(),
+        rate_limit=limit,
+    )
+
+
+def _require_positive(name: str, value: timedelta) -> None:
+    if not isinstance(value, timedelta) or value <= timedelta(0):
+        raise ValueError(f"{name} must be a positive timedelta")

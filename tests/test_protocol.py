@@ -1,0 +1,495 @@
+"""OAuth 2.1 protocol tests against the official SDK and standalone FastMCP.
+
+GUI clients (Kiro, Cursor, VS Code, Claude Code, Claude Desktop, Windsurf) are
+not installed in CI. Those checklist rows stay unverified. This module is the
+generic OAuth 2.1 client: discovery, DCR, PKCE S256, resource, iss, and a tool
+call that reads ``get_api_key()``.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import importlib.util
+import json
+import logging
+import secrets
+from collections.abc import Callable
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import pytest
+from tests.conftest import API_KEY
+
+from fastmcp_apikey_oauth.context import bind_api_key
+
+KIRO_SCOPES = "openid email profile offline_access"
+
+
+def _pkce() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(verifier.encode()).digest()
+    challenge = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+    return verifier, challenge
+
+
+def _provider(fernet_key: str, *, store: Any = None) -> Any:
+    if _use_fastmcp_provider.current == "fastmcp":
+        from fastmcp_apikey_oauth.fastmcp import ApiKeyOAuthProvider
+    else:
+        from fastmcp_apikey_oauth.mcp import ApiKeyOAuthProvider
+
+    def validate(api_key: str) -> None:
+        if api_key != API_KEY:
+            raise ValueError("rejected")
+
+    return ApiKeyOAuthProvider(
+        base_url="http://127.0.0.1:8765",
+        validate_key=validate,
+        fernet_keys=[fernet_key],
+        token_store=store,
+    )
+
+
+class _Flag:
+    current = "mcp"
+
+
+_use_fastmcp_provider = _Flag()
+
+
+def _official_app(fernet_key: str, *, store: Any = None) -> Any:
+    _use_fastmcp_provider.current = "mcp"
+    from fastmcp_apikey_oauth.mcp import finalize_app, mount_key_form
+
+    provider = _provider(fernet_key, store=store)
+    try:
+        from mcp.server import MCPServer as Server
+    except ImportError:
+        from mcp.server.fastmcp import FastMCP as Server
+
+    server = Server(
+        "catalog",
+        auth_server_provider=provider,
+        auth=provider.auth_settings(),
+    )
+    mount_key_form(server, provider)
+
+    @server.tool()
+    async def whoami() -> str:
+        from fastmcp_apikey_oauth import get_api_key
+
+        key = get_api_key()
+        return "ok:" + hashlib.sha256(key.encode()).hexdigest()[:12]
+
+    import inspect
+
+    signature = inspect.signature(server.streamable_http_app)
+    if "stateless_http" in signature.parameters:
+        app = server.streamable_http_app(stateless_http=True, json_response=True)
+    else:
+        # mcp 1.x reads these from settings instead of streamable_http_app kwargs.
+        server.settings.stateless_http = True
+        server.settings.json_response = True
+        app = server.streamable_http_app()
+    return finalize_app(app, provider)
+
+
+def _fastmcp_app(fernet_key: str, *, store: Any = None) -> Any:
+    _use_fastmcp_provider.current = "fastmcp"
+    from fastmcp import FastMCP
+
+    provider = _provider(fernet_key, store=store)
+    server = FastMCP(name="catalog", auth=provider)
+
+    @server.tool
+    async def whoami() -> str:
+        from fastmcp_apikey_oauth import get_api_key
+
+        key = get_api_key()
+        return "ok:" + hashlib.sha256(key.encode()).hexdigest()[:12]
+
+    return server.http_app(path="/mcp", stateless_http=True, json_response=True, transport="http")
+
+
+def _cases() -> list[Any]:
+    cases = []
+    has_official = False
+    try:
+        import mcp.server  # noqa: F401
+
+        has_official = True
+    except ImportError:
+        try:
+            import mcp.server.fastmcp  # noqa: F401
+
+            has_official = True
+        except ImportError:
+            pass
+    if has_official:
+        cases.append(pytest.param(_official_app, id="official-mcp"))
+    if importlib.util.find_spec("fastmcp") is not None:
+        cases.append(pytest.param(_fastmcp_app, id="fastmcp"))
+    if not cases:
+        pytest.skip("neither mcp nor fastmcp is installed")
+    return cases
+
+
+async def _client(app: Any) -> httpx.AsyncClient:
+    transport = httpx.ASGITransport(app=app)
+    client = httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765")
+    await client.__aenter__()
+    if getattr(app.router, "lifespan_context", None) is not None:
+        client._lifespan = app.router.lifespan_context(app)  # type: ignore[attr-defined]
+        await client._lifespan.__aenter__()  # type: ignore[attr-defined]
+    return client
+
+
+async def _close(client: httpx.AsyncClient) -> None:
+    lifespan = getattr(client, "_lifespan", None)
+    if lifespan is not None:
+        await lifespan.__aexit__(None, None, None)
+    await client.aclose()
+
+
+async def _dance(client: httpx.AsyncClient, *, verifier_ok: bool = True, scopes: str = KIRO_SCOPES) -> dict[str, Any]:
+    unauthenticated = await client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        headers={"accept": "application/json, text/event-stream"},
+    )
+    assert unauthenticated.status_code == 401
+    www = unauthenticated.headers["www-authenticate"]
+    assert "resource_metadata=" in www
+
+    prm = await client.get("/.well-known/oauth-protected-resource/mcp")
+    assert prm.status_code == 200
+    prm_body = prm.json()
+    assert prm_body["resource"] == "http://127.0.0.1:8765/mcp"
+    assert prm_body["authorization_servers"] == ["http://127.0.0.1:8765"]
+    assert "offline_access" not in json.dumps(prm_body.get("scopes_supported"))
+
+    metadata = await client.get("/.well-known/oauth-authorization-server")
+    assert metadata.status_code == 200
+    meta = metadata.json()
+    assert meta["issuer"] == "http://127.0.0.1:8765"
+    assert meta["issuer"] == prm_body["authorization_servers"][0]
+    assert meta["code_challenge_methods_supported"] == ["S256"]
+    assert "offline_access" not in (meta.get("scopes_supported") or [])
+    assert "none" in meta["token_endpoint_auth_methods_supported"]
+    assert meta["registration_endpoint"].endswith("/register")
+
+    registered = await client.post(
+        "/register",
+        json={
+            "redirect_uris": ["http://127.0.0.1:9876/callback"],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "client_name": "generic-test",
+            "scope": scopes,
+        },
+    )
+    assert registered.status_code == 201, registered.text
+    client_info = registered.json()
+    assert not client_info.get("client_secret")
+    client_id = client_info["client_id"]
+
+    verifier, challenge = _pkce()
+    authorize = await client.get(
+        "/authorize",
+        params={
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": "http://127.0.0.1:9876/callback",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "xyz",
+            "scope": scopes,
+            "resource": "http://127.0.0.1:8765/mcp",
+        },
+        follow_redirects=False,
+    )
+    assert authorize.status_code == 302, authorize.text
+    connect = urlparse(authorize.headers["location"])
+    assert connect.path == "/connect"
+    page = await client.get(connect.path, params={"txn": parse_qs(connect.query)["txn"][0]})
+    assert page.status_code == 200
+    assert "127.0.0.1" in page.text
+    csrf = page.cookies["apikey_oauth_csrf"]
+    posted = await client.post(
+        "/connect",
+        data={
+            "txn": parse_qs(connect.query)["txn"][0],
+            "csrf_token": csrf,
+            "api_key": API_KEY,
+        },
+        follow_redirects=False,
+    )
+    assert posted.status_code == 302, posted.text
+    callback = urlparse(posted.headers["location"])
+    query = parse_qs(callback.query)
+    assert query["iss"] == ["http://127.0.0.1:8765"]
+    assert query["state"] == ["xyz"]
+    assert API_KEY not in posted.headers["location"]
+    code = query["code"][0]
+
+    bad = await client.post(
+        "/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": "http://127.0.0.1:9876/callback",
+            "client_id": client_id,
+            "code_verifier": "definitely-not-the-verifier-value",
+            "resource": "http://127.0.0.1:8765/mcp",
+        },
+    )
+    assert bad.status_code in {400, 401}
+    assert bad.json()["error"] == "invalid_grant"
+
+    token_response = await client.post(
+        "/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": "http://127.0.0.1:9876/callback",
+            "client_id": client_id,
+            "code_verifier": verifier if verifier_ok else "nope",
+            "resource": "http://127.0.0.1:8765/mcp",
+        },
+    )
+    assert token_response.status_code == 200, token_response.text
+    body = token_response.json()
+    assert body["token_type"].lower() == "bearer"
+    assert body["refresh_token"]
+    assert API_KEY not in token_response.text
+    body["client_id"] = client_id
+    return body
+
+
+async def _call_tool(client: httpx.AsyncClient, access_token: str) -> str:
+    headers = {
+        "authorization": f"Bearer {access_token}",
+        "accept": "application/json, text/event-stream",
+        "content-type": "application/json",
+    }
+    initialized = await client.post(
+        "/mcp",
+        headers=headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "generic", "version": "0"},
+            },
+        },
+    )
+    assert initialized.status_code == 200, initialized.text
+    session = initialized.headers.get("mcp-session-id")
+    if session:
+        headers["mcp-session-id"] = session
+    await client.post(
+        "/mcp",
+        headers=headers,
+        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+    )
+    called = await client.post(
+        "/mcp",
+        headers=headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "whoami", "arguments": {}},
+        },
+    )
+    assert called.status_code == 200, called.text
+    payload = called.json()
+    text = json.dumps(payload)
+    assert API_KEY not in text
+    return text
+
+
+@pytest.mark.parametrize("factory", _cases())
+async def test_oauth_discovery_dcr_pkce_and_tool_call(
+    factory: Callable[..., Any],
+    fernet_key: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bind_api_key(None)
+    app = factory(fernet_key)
+    client = await _client(app)
+    try:
+        with caplog.at_level(logging.DEBUG, logger="fastmcp_apikey_oauth"):
+            tokens = await _dance(client)
+            text = await _call_tool(client, tokens["access_token"])
+        digest = hashlib.sha256(API_KEY.encode()).hexdigest()[:12]
+        assert digest in text
+        assert API_KEY not in caplog.text
+        refreshed = await client.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "client_id": tokens["client_id"],
+            },
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        rotated = refreshed.json()["refresh_token"]
+        assert rotated != tokens["refresh_token"]
+        grace = await client.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "client_id": tokens["client_id"],
+            },
+        )
+        assert grace.status_code == 200, grace.text
+        assert grace.json()["refresh_token"] == rotated
+    finally:
+        await _close(client)
+        bind_api_key(None)
+
+
+@pytest.mark.parametrize("factory", _cases())
+async def test_redirect_mismatch_and_bad_pkce_method(factory: Callable[..., Any], fernet_key: str) -> None:
+    app = factory(fernet_key)
+    client = await _client(app)
+    try:
+        registered = await client.post(
+            "/register",
+            json={
+                "redirect_uris": ["http://127.0.0.1:9876/callback"],
+                "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+            },
+        )
+        assert registered.status_code == 201, registered.text
+        client_id = registered.json()["client_id"]
+        mismatched = await client.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": "http://localhost:9876/callback",
+                "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+                "code_challenge_method": "S256",
+                "resource": "http://127.0.0.1:8765/mcp",
+            },
+        )
+        assert mismatched.status_code == 400
+        assert "redirect" in mismatched.text.lower()
+        plain = await client.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": "http://127.0.0.1:9876/callback",
+                "code_challenge": "plain-challenge",
+                "code_challenge_method": "plain",
+                "resource": "http://127.0.0.1:8765/mcp",
+            },
+            follow_redirects=False,
+        )
+        # A valid client and redirect receive the error on the redirect, not as a 400 page.
+        assert plain.status_code in {302, 400}
+        if plain.status_code == 302:
+            assert "error=" in plain.headers["location"]
+            assert "code=" not in parse_qs(urlparse(plain.headers["location"]).query)
+        remote = await client.post(
+            "/register",
+            json={
+                "redirect_uris": ["http://example.com/callback"],
+                "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+            },
+        )
+        assert remote.status_code == 400
+    finally:
+        await _close(client)
+
+
+@pytest.mark.parametrize("factory", _cases())
+async def test_option_a_end_to_end(factory: Callable[..., Any], fernet_key: str) -> None:
+    from fastmcp_apikey_oauth.store import MemoryStore
+
+    store = MemoryStore()
+    app = factory(fernet_key, store=store)
+    client = await _client(app)
+    try:
+        tokens = await _dance(client, scopes="openid email profile offline_access")
+        text = await _call_tool(client, tokens["access_token"])
+        assert API_KEY not in text
+        dumped = json.dumps(
+            {
+                "access": [record.secret for record in store._access.values()],
+                "refresh": [record.secret for record in store._refresh.values()],
+            }
+        )
+        assert API_KEY not in dumped
+    finally:
+        await _close(client)
+
+
+def test_access_token_claims_do_not_contain_the_key(fernet_key: str) -> None:
+    import asyncio
+
+    from fastmcp_apikey_oauth.mcp import ApiKeyOAuthProvider
+
+    provider = ApiKeyOAuthProvider(
+        base_url="http://127.0.0.1:8765",
+        validate_key=lambda api_key: None if api_key == API_KEY else (_ for _ in ()).throw(ValueError("no")),
+        fernet_keys=[fernet_key],
+    )
+
+    async def scenario() -> None:
+        from fastmcp_apikey_oauth.core import pkce_s256
+
+        url = await provider._state.core.begin_authorization(
+            client_id="c",
+            client_name="n",
+            redirect_uri="http://127.0.0.1:9/cb",
+            registered_redirects=["http://127.0.0.1:9/cb"],
+            redirect_uri_provided_explicitly=True,
+            state=None,
+            code_challenge=pkce_s256("verifier-value-which-is-long-enough"),
+            code_challenge_method="S256",
+            resource="http://127.0.0.1:8765/mcp",
+            scopes=["openid"],
+        )
+        txn = url.split("txn=", 1)[1]
+        rendered = await provider._state.core.render_connect(txn)
+        submitted = await provider._state.core.submit_key(
+            txn_id=txn,
+            api_key=API_KEY,
+            form_csrf=rendered.csrf_token,
+            cookie_csrf=rendered.csrf_token,
+            client_ip="127.0.0.1",
+            api_key_in_query=False,
+        )
+        assert submitted.redirect_url is not None
+        code = submitted.redirect_url.split("code=")[1].split("&")[0]
+        issued = await provider._state.core.exchange_code(
+            code=code,
+            client_id="c",
+            code_verifier="verifier-value-which-is-long-enough",
+        )
+        token = await provider.load_access_token(issued.access_token)
+        assert token is not None
+        dumped = token.model_dump_json()
+        assert API_KEY not in dumped
+        assert API_KEY not in json.dumps(token.claims)
+
+    try:
+        from mcp.server.auth.provider import AccessToken  # noqa: F401
+    except ImportError:
+        pytest.skip("mcp is not installed")
+    asyncio.run(scenario())
