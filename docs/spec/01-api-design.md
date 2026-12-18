@@ -174,7 +174,7 @@ Tool authors call `get_api_key()`, pass the result to the upstream HTTP client, 
 | `revoke_token` | Core `revoke`. |
 | `exchange_identity_assertion` | Leave the SDK default, which rejects the grant. |
 
-`token_verifier()` returns a `TokenVerifier` whose `verify_token` calls `resolve_bearer` and, on success, sets the context variable used by `get_api_key()`.
+`token_verifier()` returns a `TokenVerifier` whose `verify_token` calls `resolve_bearer` and, on success, sets the context variable used by `get_api_key()`. Do not pass it together with `auth_server_provider`: `mcp` 2.3.0 and 1.30 raise `ValueError` if both are set. The embedded server passes only `auth_server_provider`. The SDK's `ProviderTokenVerifier` calls `load_access_token`, which sets the same context variable.
 
 `mount_key_form(mcp, provider)` registers:
 
@@ -209,6 +209,18 @@ The subclass implements the client-registration, authorization-code, and token-s
 `get_api_key()` is the same function. The FastMCP adapter sets the same context variable when it accepts a bearer token.
 
 FastMCP's `OAuthProxy` (encrypted upstream OAuth tokens, client JWT `jti` pointing at the stored token) is the model for Option A storage, not the base class. This server is not proxying an upstream OAuth grant. See [Token storage](02-token-storage.md).
+
+## Host SDK notes (verified against installed packages)
+
+`mcp` 2.3.0 and `mcp` 1.30 both raise if a server is constructed with `auth_server_provider` and `token_verifier` at the same time. Pass only `auth_server_provider`. The SDK builds a `ProviderTokenVerifier` that calls `load_access_token`, and that method sets the context variable `get_api_key()` reads. `token_verifier()` is still available for a resource server that does not embed this authorization server.
+
+`mcp` 2.3.0 `AuthSettings` keeps a path-less issuer's spelling (`url_preserve_empty_path`). `mcp` 1.30 does not, so `AnyHttpUrl` adds a trailing slash. `finalize_app()` rewrites the discovery documents to the exact `base_url` string on both versions. Standalone FastMCP 4.2.10 also wraps `base_url` in `AnyHttpUrl` (which adds the slash); its adapter rewrites the same documents inside `get_routes`.
+
+`build_metadata` copies `ClientRegistrationOptions.valid_scopes` into authorization-server `scopes_supported`. `valid_scopes` includes `offline_access` so Dynamic Client Registration accepts Kiro's default set. The rewrite then removes `offline_access` from the advertised list. Protected-resource metadata never receives it (`required_scopes` stays unset). The same rewrite adds `none` to `token_endpoint_auth_methods_supported`, which `mcp` 2.3.0's builder omits even though public clients authenticate. `mcp` 1.x metadata has no `authorization_response_iss_parameter_supported` field; the redirect still carries `iss`.
+
+`mcp` 2.3.0 `TokenHandler` checks PKCE and `redirect_uri` before it calls the provider. It does not pass the token request's `resource` into `exchange_authorization_code`. This library requires `resource` on the authorization request, stores that audience on the code and the token, and rejects a bearer whose audience is not `resource_url`.
+
+`mcp` 1.x `FastMCP.streamable_http_app()` takes no keyword arguments. Stateless JSON mode is `settings.stateless_http` and `settings.json_response`.
 
 ## Errors
 

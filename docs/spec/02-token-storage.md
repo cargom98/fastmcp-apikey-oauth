@@ -69,6 +69,8 @@ Custom stores implement this protocol. The core never passes a plaintext API key
 ```python
 class TokenStore(Protocol):
     async def put_transaction(self, txn: PendingAuthorization) -> None: ...
+    async def get_transaction(self, txn_id: str) -> PendingAuthorization | None: ...
+    async def update_transaction(self, txn: PendingAuthorization) -> None: ...
     async def pop_transaction(self, txn_id: str) -> PendingAuthorization | None: ...
 
     async def put_authorization_code(self, record: AuthorizationCodeRecord) -> None: ...
@@ -92,7 +94,8 @@ Rules for every implementation:
 - `take_*` is compare-and-delete. Two concurrent exchanges of the same code or the same refresh token yield one success. A second take returns `None`.
 - `peek_*` does not consume. The official SDK loads a code before it exchanges it.
 - Records past `expires_at` behave as missing.
-- `put_transaction` / `pop_transaction` are single-use. The pop that loses the race returns `None`.
+- `get_transaction` does not consume. The consent page is a GET and then a POST, so rendering must leave the transaction in place. `update_transaction` stores the CSRF token issued on that GET.
+- `put_transaction` / `pop_transaction` are single-use. The pop that loses the race returns `None`. `pop_transaction` runs after the API key is accepted.
 - The backend must not log values, keys, or hashes at info level. Hashes are still secrets for log retention purposes.
 - Option B's access and refresh methods may be no-ops that return `None`. `resolve_bearer` decrypts the token itself and then checks `jti_denied`. Codes and transactions still use the store.
 - `deny_jti` is required for Option B revocation. Phase 1's `MemoryStore` implements it in process memory, which does not survive a restart. Document that as "revocation lasts until restart" for the Phase 1 Fernet deployment. Phase 2 persists the denylist.

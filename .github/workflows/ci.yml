@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package, SDKs, and dev tools
+        run: python -m pip install -e ".[dev,mcp,fastmcp]"
+      - name: Ruff
+        run: |
+          ruff check src tests examples
+          ruff format --check src tests examples
+      - name: Mypy
+        run: mypy
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install mcp 2.x and FastMCP 4.x
+        run: python -m pip install -e ".[dev,mcp,fastmcp]"
+      - name: Unit and protocol tests
+        run: pytest
+
+  test-mcp1:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install official SDK 1.x
+        run: python -m pip install -e ".[dev,mcp1]"
+      - name: Protocol tests against mcp.server.fastmcp.FastMCP
+        run: pytest

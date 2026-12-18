@@ -1,0 +1,785 @@
+"""Security-sensitive OAuth transitions. Adapters translate host SDK calls into these."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import functools
+import hashlib
+import hmac
+import inspect
+import secrets
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Literal
+from urllib.parse import urlencode
+
+from fastmcp_apikey_oauth.config import ApiKeyOAuthConfig
+from fastmcp_apikey_oauth.context import register_core
+from fastmcp_apikey_oauth.crypto import FernetSecretBox
+from fastmcp_apikey_oauth.errors import CoreError, InvalidApiKey
+from fastmcp_apikey_oauth.form import KEY_REJECTED, connect_page
+from fastmcp_apikey_oauth.redact import install_redacting_filter, logger, register_secret
+from fastmcp_apikey_oauth.store import (
+    AccessTokenRecord,
+    AuthorizationCodeRecord,
+    MemoryStore,
+    PendingAuthorization,
+    RefreshTokenRecord,
+    TokenStore,
+)
+from fastmcp_apikey_oauth.urls import redirect_is_allowed, resources_match, with_query
+
+_PAYLOAD_VERSION = 1
+_reuse_warned = False
+
+
+@dataclass(frozen=True)
+class ResolvedCredential:
+    """In-memory view of a bearer token. Not stored on ``AccessToken.claims``."""
+
+    api_key: str
+    client_id: str
+    resource: str
+    scopes: tuple[str, ...]
+    expires_at: int
+
+
+@dataclass(frozen=True)
+class IssuedTokens:
+    """Access and refresh tokens just minted. ``expires_in`` is the access-token lifetime."""
+
+    access_token: str
+    refresh_token: str
+    expires_in: int
+    scope: str | None
+    access_expires_at: int
+    refresh_expires_at: int
+    client_id: str
+    resource: str
+    scopes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RefreshView:
+    """What ``load_refresh_token`` needs. The raw token is not logged."""
+
+    token: str
+    client_id: str
+    scopes: tuple[str, ...]
+    expires_at: int
+    resource: str
+
+
+@dataclass(frozen=True)
+class _Grace:
+    until: float
+    issued: IssuedTokens
+    client_id: str
+    scopes: tuple[str, ...]
+    expires_at: int
+    resource: str
+
+
+@dataclass(frozen=True)
+class RenderedConnect:
+    html: str
+    csrf_token: str
+
+
+@dataclass(frozen=True)
+class SubmitResult:
+    kind: Literal["redirect", "form", "message"]
+    status_code: int
+    html: str | None = None
+    redirect_url: str | None = None
+    csrf_token: str | None = None
+    retry_after: int | None = None
+
+
+class OAuthCore:
+    """Codes, CSRF, PKCE material, and token wrapping."""
+
+    def __init__(self, config: ApiKeyOAuthConfig) -> None:
+        install_redacting_filter()
+        self.config = config
+        self.box = FernetSecretBox(config.fernet_keys)
+        self.store: TokenStore = config.token_store if config.token_store is not None else MemoryStore()
+        self.clock: Callable[[], float] = time.time
+        self._grace: dict[bytes, _Grace] = {}
+        self._siblings: dict[str, str] = {}
+        self._failures: dict[str, list[float]] = {}
+        self._lock = asyncio.Lock()
+        register_core(self)
+        if config.refresh_token_rotation == "reuse":
+            _warn_reuse_once()
+
+    async def begin_authorization(
+        self,
+        *,
+        client_id: str,
+        client_name: str | None,
+        redirect_uri: str,
+        registered_redirects: Sequence[str],
+        redirect_uri_provided_explicitly: bool,
+        state: str | None,
+        code_challenge: str,
+        code_challenge_method: str,
+        resource: str | None,
+        scopes: Sequence[str],
+    ) -> str:
+        """Persist the pending request and return the ``/connect?txn=`` URL."""
+
+        if code_challenge_method != "S256" or not code_challenge:
+            raise CoreError("invalid_request", "PKCE S256 is required")
+        if resource is None or not resources_match(resource, self.config.resource_url):
+            raise CoreError("invalid_target", "resource does not match this server")
+        unknown = [scope for scope in scopes if scope not in self.config.accepted_scopes]
+        if unknown:
+            raise CoreError("invalid_scope", "unknown scope")
+        if redirect_uri not in set(registered_redirects) or not redirect_is_allowed(redirect_uri):
+            raise CoreError("invalid_request", "redirect_uri is not registered")
+        now = self._now_dt()
+        txn_id = secrets.token_urlsafe(32)
+        pending = PendingAuthorization(
+            txn_id=txn_id,
+            client_id=client_id,
+            client_name=client_name,
+            redirect_uri=redirect_uri,
+            state=state,
+            code_challenge=code_challenge,
+            code_challenge_method="S256",
+            resource=self.config.resource_url,
+            scopes=list(scopes),
+            created_at=now,
+            expires_at=self._after(self.config.txn_ttl.total_seconds()),
+            redirect_uri_provided_explicitly=redirect_uri_provided_explicitly,
+            csrf_token=None,
+        )
+        await self.store.put_transaction(pending)
+        return self.config.base_url.rstrip("/") + "/connect?" + urlencode({"txn": txn_id})
+
+    async def render_connect(self, txn_id: str | None) -> RenderedConnect:
+        pending = await self._require_pending(txn_id)
+        if pending.csrf_token is None:
+            pending.csrf_token = secrets.token_urlsafe(32)
+            await self.store.update_transaction(pending)
+        assert pending.csrf_token is not None
+        html = connect_page(
+            form=self.config.form,
+            txn_id=pending.txn_id,
+            csrf_token=pending.csrf_token,
+            client_name=pending.client_name,
+            redirect_uri=pending.redirect_uri,
+        )
+        return RenderedConnect(html=html, csrf_token=pending.csrf_token)
+
+    async def submit_key(
+        self,
+        *,
+        txn_id: str | None,
+        api_key: str | None,
+        form_csrf: str | None,
+        cookie_csrf: str | None,
+        client_ip: str,
+        api_key_in_query: bool,
+    ) -> SubmitResult:
+        """Accept a key from the POST body, or reject it without echoing the key."""
+
+        if api_key_in_query:
+            logger.info("rejected API key submitted in the query string")
+            return SubmitResult(kind="message", status_code=400, html=None)
+        pending = await self._pending_or_none(txn_id)
+        if pending is None or not _csrf_matches(pending.csrf_token, form_csrf, cookie_csrf):
+            logger.info("rejected connect submission")
+            return SubmitResult(kind="message", status_code=400, html=None)
+        retry = self._retry_after(client_ip)
+        if retry is not None:
+            logger.info("connect form rate limit reached")
+            return SubmitResult(kind="message", status_code=429, retry_after=retry)
+        if not api_key:
+            self._record_failure(client_ip)
+            return await self._reject_key(pending)
+        register_secret(api_key)
+        try:
+            await _invoke_validate_key(self.config.validate_key, api_key)
+        except (InvalidApiKey, ValueError):
+            logger.info("API key rejected")
+            self._record_failure(client_ip)
+            return await self._reject_key(pending)
+        popped = await self.store.pop_transaction(pending.txn_id)
+        if popped is None:
+            return SubmitResult(kind="message", status_code=400, html=None)
+        code = secrets.token_urlsafe(32)
+        record = AuthorizationCodeRecord(
+            code=code,
+            client_id=pending.client_id,
+            redirect_uri=pending.redirect_uri,
+            redirect_uri_provided_explicitly=popped.redirect_uri_provided_explicitly,
+            scopes=list(pending.scopes),
+            code_challenge=pending.code_challenge,
+            code_challenge_method="S256",
+            resource=pending.resource,
+            expires_at=self._after(self.config.auth_code_ttl.total_seconds()),
+            secret=self.box.encrypt(api_key.encode("utf-8")),
+        )
+        await self.store.put_authorization_code(record)
+        params: list[tuple[str, str]] = [("code", code)]
+        if pending.state is not None:
+            params.append(("state", pending.state))
+        params.append(("iss", self.config.base_url))
+        return SubmitResult(
+            kind="redirect",
+            status_code=302,
+            redirect_url=with_query(pending.redirect_uri, params),
+        )
+
+    async def peek_authorization_code(self, code: str, client_id: str) -> AuthorizationCodeRecord | None:
+        record = await self.store.peek_authorization_code(code)
+        if record is None or record.client_id != client_id or self._expired(record.expires_at):
+            return None
+        if record.code_challenge_method != "S256" or not record.code_challenge:
+            return None
+        return record
+
+    async def exchange_code(
+        self,
+        *,
+        code: str,
+        client_id: str,
+        code_verifier: str | None = None,
+    ) -> IssuedTokens:
+        async with self._lock:
+            peeked = await self.store.peek_authorization_code(code)
+            if peeked is None or peeked.client_id != client_id or self._expired(peeked.expires_at):
+                raise CoreError("invalid_grant", "authorization code is not valid")
+            if code_verifier is not None and not pkce_matches(code_verifier, peeked.code_challenge):
+                raise CoreError("invalid_grant", "PKCE verification failed")
+            record = await self.store.take_authorization_code(code)
+            if record is None:
+                raise CoreError("invalid_grant", "authorization code is not valid")
+            api_key = self._decrypt_secret(record.secret)
+            if api_key is None:
+                raise CoreError("invalid_grant", "authorization code is not valid")
+            return await self._issue_pair(
+                api_key=api_key,
+                client_id=record.client_id,
+                resource=record.resource,
+                scopes=tuple(record.scopes),
+                existing_refresh=None,
+            )
+
+    async def peek_refresh(self, token: str, client_id: str) -> RefreshView | None:
+        digest = _token_hash(token)
+        grace = self._grace.get(digest)
+        now = self.clock()
+        if grace is not None and now <= grace.until and grace.client_id == client_id:
+            return RefreshView(
+                token=token,
+                client_id=grace.client_id,
+                scopes=grace.scopes,
+                expires_at=grace.expires_at,
+                resource=grace.resource,
+            )
+        if grace is not None and now > grace.until:
+            return None
+        if self.config.option_a:
+            record = await self.store.peek_refresh_token(digest)
+            if record is None or record.client_id != client_id or self._expired(record.expires_at):
+                return None
+            if await self.store.jti_denied(record.jti):
+                return None
+            return RefreshView(
+                token=token,
+                client_id=record.client_id,
+                scopes=tuple(record.scopes),
+                expires_at=int(record.expires_at.timestamp()),
+                resource=record.resource,
+            )
+        payload = self._decrypt_token(token, kind="refresh")
+        if payload is None or payload.get("client_id") != client_id:
+            return None
+        if await self.store.jti_denied(str(payload["jti"])):
+            return None
+        return RefreshView(
+            token=token,
+            client_id=str(payload["client_id"]),
+            scopes=tuple(str(payload.get("scope") or "").split()),
+            expires_at=int(payload["exp"]),
+            resource=str(payload["resource"]),
+        )
+
+    async def exchange_refresh(
+        self,
+        *,
+        refresh_token: str,
+        client_id: str,
+        scopes: Sequence[str],
+    ) -> IssuedTokens:
+        async with self._lock:
+            digest = _token_hash(refresh_token)
+            now = self.clock()
+            grace = self._grace.get(digest)
+            if grace is not None:
+                if now <= grace.until and grace.client_id == client_id:
+                    return grace.issued
+                raise CoreError("invalid_grant", "refresh token is no longer valid")
+            if self.config.option_a:
+                return await self._exchange_refresh_option_a(
+                    refresh_token=refresh_token,
+                    digest=digest,
+                    client_id=client_id,
+                    scopes=scopes,
+                    now=now,
+                )
+            return await self._exchange_refresh_option_b(
+                refresh_token=refresh_token,
+                digest=digest,
+                client_id=client_id,
+                scopes=scopes,
+                now=now,
+            )
+
+    async def resolve_bearer(self, token: str) -> ResolvedCredential | None:
+        if self.config.option_a:
+            return await self._resolve_option_a(token)
+        return await self._resolve_option_b(token)
+
+    def resolve_bearer_sync(self, token: str) -> ResolvedCredential | None:
+        """Synchronous resolve for the ``get_api_key()`` fallback. Option B, or a MemoryStore."""
+
+        now = self.clock()
+        if not self.config.option_a:
+            payload = self._decrypt_token(token, kind="access", now=now)
+            if payload is None:
+                return None
+            if not isinstance(self.store, MemoryStore):
+                return _credential_from_payload(payload)
+            if self.store.jti_denied_sync(str(payload["jti"]), self._dt(now)):
+                return None
+            return _credential_from_payload(payload)
+        if not isinstance(self.store, MemoryStore):
+            return None
+        record = self.store.get_access_token_sync(_token_hash(token), self._dt(now))
+        if record is None or self.store.jti_denied_sync(record.jti, self._dt(now)):
+            return None
+        if not resources_match(record.resource, self.config.resource_url):
+            return None
+        api_key = self._decrypt_secret(record.secret)
+        if api_key is None:
+            return None
+        return ResolvedCredential(
+            api_key=api_key,
+            client_id=record.client_id,
+            resource=record.resource,
+            scopes=tuple(record.scopes),
+            expires_at=int(record.expires_at.timestamp()),
+        )
+
+    async def revoke(self, token: str) -> None:
+        """Option A deletes the grant. Option B denies the presented token and its sibling until ``exp``.
+
+        The Option B denylist lives in process memory and is forgotten on restart.
+        """
+
+        self._grace.pop(_token_hash(token), None)
+        if self.config.option_a:
+            await self.store.revoke(_token_hash(token))
+            return
+        sibling = self._siblings.pop(token, None)
+        if sibling is not None:
+            self._siblings.pop(sibling, None)
+            self._grace.pop(_token_hash(sibling), None)
+            await self._deny_wrapped(sibling)
+        await self._deny_wrapped(token)
+
+    async def _exchange_refresh_option_a(
+        self,
+        *,
+        refresh_token: str,
+        digest: bytes,
+        client_id: str,
+        scopes: Sequence[str],
+        now: float,
+    ) -> IssuedTokens:
+        reuse = self.config.refresh_token_rotation == "reuse"
+        if reuse:
+            record = await self.store.peek_refresh_token(digest)
+        else:
+            record = await self.store.take_refresh_token(digest)
+        if record is None or record.client_id != client_id or self._expired(record.expires_at):
+            raise CoreError("invalid_grant", "refresh token is not valid")
+        if not set(scopes).issubset(set(record.scopes)):
+            if not reuse:
+                await self.store.put_refresh_token(record)
+            raise CoreError("invalid_scope", "unknown scope")
+        api_key = self._decrypt_secret(record.secret)
+        if api_key is None:
+            raise CoreError("invalid_grant", "refresh token is not valid")
+        issued = await self._issue_pair(
+            api_key=api_key,
+            client_id=record.client_id,
+            resource=record.resource,
+            scopes=tuple(scopes),
+            existing_refresh=refresh_token if reuse else None,
+        )
+        if not reuse:
+            self._grace[digest] = _Grace(
+                until=now + self.config.refresh_reuse_grace.total_seconds(),
+                issued=issued,
+                client_id=record.client_id,
+                scopes=tuple(record.scopes),
+                expires_at=int(record.expires_at.timestamp()),
+                resource=record.resource,
+            )
+        return issued
+
+    async def _exchange_refresh_option_b(
+        self,
+        *,
+        refresh_token: str,
+        digest: bytes,
+        client_id: str,
+        scopes: Sequence[str],
+        now: float,
+    ) -> IssuedTokens:
+        payload = self._decrypt_token(refresh_token, kind="refresh")
+        if payload is None or payload.get("client_id") != client_id:
+            raise CoreError("invalid_grant", "refresh token is not valid")
+        if await self.store.jti_denied(str(payload["jti"])):
+            raise CoreError("invalid_grant", "refresh token is not valid")
+        granted = tuple(str(payload.get("scope") or "").split()) if payload.get("scope") else ()
+        if not set(scopes).issubset(set(granted)):
+            raise CoreError("invalid_scope", "unknown scope")
+        api_key = payload.get("api_key")
+        if not isinstance(api_key, str):
+            raise CoreError("invalid_grant", "refresh token is not valid")
+        reuse = self.config.refresh_token_rotation == "reuse"
+        issued = await self._issue_pair(
+            api_key=api_key,
+            client_id=client_id,
+            resource=str(payload["resource"]),
+            scopes=tuple(scopes),
+            existing_refresh=refresh_token if reuse else None,
+        )
+        if not reuse:
+            await self.store.deny_jti(str(payload["jti"]), self._dt(float(payload["exp"])))
+            self._grace[digest] = _Grace(
+                until=now + self.config.refresh_reuse_grace.total_seconds(),
+                issued=issued,
+                client_id=client_id,
+                scopes=granted,
+                expires_at=int(payload["exp"]),
+                resource=str(payload["resource"]),
+            )
+        return issued
+
+    async def _issue_pair(
+        self,
+        *,
+        api_key: str,
+        client_id: str,
+        resource: str,
+        scopes: tuple[str, ...],
+        existing_refresh: str | None,
+    ) -> IssuedTokens:
+        register_secret(api_key)
+        now = self.clock()
+        access_expires_at = int(now + self.config.access_token_ttl.total_seconds())
+        refresh_expires_at = int(now + self.config.refresh_token_ttl.total_seconds())
+        scope = " ".join(scopes) if scopes else None
+        grant_id = secrets.token_hex(16)
+        secret = self.box.encrypt(api_key.encode("utf-8"))
+        if self.config.option_a:
+            access_token = secrets.token_urlsafe(32)
+            refresh_token = existing_refresh or secrets.token_urlsafe(32)
+            access_jti = secrets.token_hex(16)
+            await self.store.put_access_token(
+                AccessTokenRecord(
+                    token_hash=_token_hash(access_token),
+                    client_id=client_id,
+                    resource=resource,
+                    scopes=list(scopes),
+                    expires_at=self._dt(access_expires_at),
+                    secret=secret,
+                    jti=access_jti,
+                    grant_id=grant_id,
+                )
+            )
+            if existing_refresh is None:
+                await self.store.put_refresh_token(
+                    RefreshTokenRecord(
+                        token_hash=_token_hash(refresh_token),
+                        client_id=client_id,
+                        resource=resource,
+                        scopes=list(scopes),
+                        expires_at=self._dt(refresh_expires_at),
+                        secret=secret,
+                        jti=secrets.token_hex(16),
+                        grant_id=grant_id,
+                    )
+                )
+        else:
+            access_token = self._wrap(
+                kind="access",
+                api_key=api_key,
+                client_id=client_id,
+                resource=resource,
+                scope=scope or "",
+                exp=access_expires_at,
+                iat=int(now),
+            )
+            if existing_refresh is None:
+                refresh_token = self._wrap(
+                    kind="refresh",
+                    api_key=api_key,
+                    client_id=client_id,
+                    resource=resource,
+                    scope=scope or "",
+                    exp=refresh_expires_at,
+                    iat=int(now),
+                )
+            else:
+                refresh_token = existing_refresh
+            self._siblings[access_token] = refresh_token
+            self._siblings[refresh_token] = access_token
+        return IssuedTokens(
+            access_token=access_token,
+            refresh_token=refresh_token,
+            expires_in=int(self.config.access_token_ttl.total_seconds()),
+            scope=scope,
+            access_expires_at=access_expires_at,
+            refresh_expires_at=refresh_expires_at,
+            client_id=client_id,
+            resource=resource,
+            scopes=scopes,
+        )
+
+    async def _resolve_option_a(self, token: str) -> ResolvedCredential | None:
+        record = await self.store.get_access_token(_token_hash(token))
+        if record is None or self._expired(record.expires_at):
+            return None
+        if not resources_match(record.resource, self.config.resource_url):
+            return None
+        if await self.store.jti_denied(record.jti):
+            return None
+        api_key = self._decrypt_secret(record.secret)
+        if api_key is None:
+            return None
+        return ResolvedCredential(
+            api_key=api_key,
+            client_id=record.client_id,
+            resource=record.resource,
+            scopes=tuple(record.scopes),
+            expires_at=int(record.expires_at.timestamp()),
+        )
+
+    async def _resolve_option_b(self, token: str) -> ResolvedCredential | None:
+        payload = self._decrypt_token(token, kind="access")
+        if payload is None:
+            return None
+        if await self.store.jti_denied(str(payload["jti"])):
+            return None
+        return _credential_from_payload(payload)
+
+    def _wrap(
+        self,
+        *,
+        kind: str,
+        api_key: str,
+        client_id: str,
+        resource: str,
+        scope: str,
+        exp: int,
+        iat: int,
+    ) -> str:
+        return self.box.encrypt_json(
+            {
+                "v": _PAYLOAD_VERSION,
+                "kind": kind,
+                "api_key": api_key,
+                "client_id": client_id,
+                "resource": resource,
+                "scope": scope,
+                "iat": iat,
+                "exp": exp,
+                "jti": secrets.token_hex(16),
+            }
+        )
+
+    def _decrypt_token(
+        self,
+        token: str,
+        *,
+        kind: str,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        payload = self.box.decrypt_json(token)
+        if payload is None:
+            return None
+        if payload.get("v") != _PAYLOAD_VERSION or payload.get("kind") != kind:
+            return None
+        resource = payload.get("resource")
+        if not isinstance(resource, str) or not resources_match(resource, self.config.resource_url):
+            return None
+        exp = payload.get("exp")
+        if not isinstance(exp, int | float):
+            return None
+        current = self.clock() if now is None else now
+        if float(exp) <= current:
+            return None
+        if not isinstance(payload.get("jti"), str) or not isinstance(payload.get("api_key"), str):
+            return None
+        return payload
+
+    async def _deny_wrapped(self, token: str) -> None:
+        payload = self.box.decrypt_json(token)
+        if not payload or "jti" not in payload or "exp" not in payload:
+            return
+        try:
+            expires_at = float(payload["exp"])
+        except (TypeError, ValueError):
+            return
+        await self.store.deny_jti(str(payload["jti"]), self._dt(expires_at))
+
+    def _decrypt_secret(self, secret: str) -> str | None:
+        raw = self.box.decrypt(secret)
+        if raw is None:
+            return None
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+
+    async def _require_pending(self, txn_id: str | None) -> PendingAuthorization:
+        pending = await self._pending_or_none(txn_id)
+        if pending is None:
+            raise CoreError("invalid_request", "sign-in expired")
+        return pending
+
+    async def _pending_or_none(self, txn_id: str | None) -> PendingAuthorization | None:
+        if not txn_id:
+            return None
+        pending = await self.store.get_transaction(txn_id)
+        if pending is None or self._expired(pending.expires_at):
+            return None
+        return pending
+
+    async def _reject_key(self, pending: PendingAuthorization) -> SubmitResult:
+        if pending.csrf_token is None:
+            pending.csrf_token = secrets.token_urlsafe(32)
+            await self.store.update_transaction(pending)
+        assert pending.csrf_token is not None
+        html = connect_page(
+            form=self.config.form,
+            txn_id=pending.txn_id,
+            csrf_token=pending.csrf_token,
+            client_name=pending.client_name,
+            redirect_uri=pending.redirect_uri,
+            error=KEY_REJECTED,
+        )
+        return SubmitResult(kind="form", status_code=401, html=html, csrf_token=pending.csrf_token)
+
+    def _retry_after(self, client_ip: str) -> int | None:
+        now = self.clock()
+        window = self.config.rate_limit.window.total_seconds()
+        hits = [stamp for stamp in self._failures.get(client_ip, []) if now - stamp < window]
+        self._failures[client_ip] = hits
+        if len(hits) < self.config.rate_limit.max_failures:
+            return None
+        return max(int(window - (now - hits[0])) + 1, 1)
+
+    def _record_failure(self, client_ip: str) -> None:
+        self._failures.setdefault(client_ip, []).append(self.clock())
+
+    def _expired(self, expires_at: datetime) -> bool:
+        return expires_at.timestamp() <= self.clock()
+
+    def _now_dt(self) -> datetime:
+        return self._dt(self.clock())
+
+    def _after(self, seconds: float) -> datetime:
+        return self._dt(self.clock() + seconds)
+
+    @staticmethod
+    def _dt(unix: float) -> datetime:
+        return datetime.fromtimestamp(unix, UTC)
+
+
+def pkce_s256(verifier: str) -> str:
+    """``base64url(sha256(verifier))`` without padding, as RFC 7636 defines S256."""
+
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def pkce_matches(verifier: str, challenge: str) -> bool:
+    try:
+        actual = pkce_s256(verifier)
+    except UnicodeEncodeError:
+        return False
+    return hmac.compare_digest(actual, challenge)
+
+
+def _token_hash(token: str) -> bytes:
+    return hashlib.sha256(token.encode("utf-8")).digest()
+
+
+def _credential_from_payload(payload: dict[str, Any]) -> ResolvedCredential:
+    scope = str(payload.get("scope") or "")
+    scopes = tuple(part for part in scope.split() if part)
+    api_key = payload["api_key"]
+    if not isinstance(api_key, str):
+        raise CoreError("invalid_grant", "token is not valid")
+    return ResolvedCredential(
+        api_key=api_key,
+        client_id=str(payload["client_id"]),
+        resource=str(payload["resource"]),
+        scopes=scopes,
+        expires_at=int(payload["exp"]),
+    )
+
+
+def _csrf_matches(expected: str | None, form_value: str | None, cookie_value: str | None) -> bool:
+    if not expected or not form_value or not cookie_value:
+        return False
+    if len(form_value) != len(expected) or len(cookie_value) != len(expected):
+        return False
+    return hmac.compare_digest(form_value, expected) and hmac.compare_digest(cookie_value, expected)
+
+
+async def _invoke_validate_key(validate_key: object, api_key: str) -> None:
+    fn = validate_key
+    while isinstance(fn, functools.partial):
+        fn = fn.func
+    try:
+        if inspect.iscoroutinefunction(fn):
+            result = validate_key(api_key)  # type: ignore[operator]
+            if inspect.isawaitable(result):
+                await result
+            return
+        await asyncio.to_thread(_call_sync, validate_key, api_key)
+    except (InvalidApiKey, ValueError):
+        raise
+    except Exception:
+        raise InvalidApiKey() from None
+
+
+def _call_sync(validate_key: object, api_key: str) -> None:
+    if not callable(validate_key):
+        raise InvalidApiKey()
+    validate_key(api_key)
+
+
+def _warn_reuse_once() -> None:
+    global _reuse_warned
+    if _reuse_warned:
+        return
+    _reuse_warned = True
+    logger.warning(
+        "refresh_token_rotation='reuse' disables refresh-token rotation for public clients. "
+        "This compatibility switch is for clients that do not persist rotated refresh tokens "
+        "(Kiro issue 11850). Leave it off unless you need that workaround."
+    )

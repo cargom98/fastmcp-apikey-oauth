@@ -1,6 +1,6 @@
 # Contributing
 
-This repository currently holds the specification and the repo skeleton. Implementation follows [docs/roadmap.md](docs/roadmap.md). Pull requests that add production code need a roadmap phase to point at, and tests for the behavior they add.
+Phase 1 lives in `src/fastmcp_apikey_oauth/`. Later work follows [docs/roadmap.md](docs/roadmap.md). Pull requests that add production code need a roadmap phase to point at, and tests for the behavior they add.
 
 ## Spec changes
 

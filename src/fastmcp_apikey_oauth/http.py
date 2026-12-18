@@ -1,0 +1,97 @@
+"""Starlette handlers for ``GET /connect`` and ``POST /connect``.
+
+The transaction id may be in the query string. The API key may not.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, RedirectResponse, Response
+
+from fastmcp_apikey_oauth.core import OAuthCore
+from fastmcp_apikey_oauth.errors import CoreError
+from fastmcp_apikey_oauth.form import RATE_LIMITED, SIGN_IN_EXPIRED, message_page, security_headers
+
+CSRF_COOKIE = "apikey_oauth_csrf"
+
+
+def connect_handlers(
+    core: OAuthCore,
+) -> tuple[
+    Callable[[Request], Awaitable[Response]],
+    Callable[[Request], Awaitable[Response]],
+]:
+    """Return the GET and POST callables mounted at ``/connect``."""
+
+    async def connect_get(request: Request) -> Response:
+        txn = request.query_params.get("txn")
+        try:
+            rendered = await core.render_connect(txn)
+        except CoreError:
+            return _message(SIGN_IN_EXPIRED, 400)
+        response = HTMLResponse(rendered.html, status_code=200, headers=security_headers())
+        _set_csrf_cookie(response, request, rendered.csrf_token)
+        return response
+
+    async def connect_post(request: Request) -> Response:
+        if "api_key" in request.query_params:
+            return _message(SIGN_IN_EXPIRED, 400)
+        form = await request.form()
+        txn = _form_str(form.get("txn"))
+        api_key = _form_str(form.get("api_key"))
+        form_csrf = _form_str(form.get("csrf_token"))
+        result = await core.submit_key(
+            txn_id=txn,
+            api_key=api_key,
+            form_csrf=form_csrf,
+            cookie_csrf=request.cookies.get(CSRF_COOKIE),
+            client_ip=_client_ip(request),
+            api_key_in_query=False,
+        )
+        if result.kind == "redirect" and result.redirect_url:
+            redirect = RedirectResponse(result.redirect_url, status_code=302, headers=security_headers())
+            return redirect
+        if result.kind == "form" and result.html is not None:
+            form_response = HTMLResponse(result.html, status_code=result.status_code, headers=security_headers())
+            if result.csrf_token:
+                _set_csrf_cookie(form_response, request, result.csrf_token)
+            return form_response
+        if result.status_code == 429:
+            headers = security_headers()
+            if result.retry_after is not None:
+                headers["Retry-After"] = str(result.retry_after)
+            return HTMLResponse(message_page(RATE_LIMITED), status_code=429, headers=headers)
+        return _message(SIGN_IN_EXPIRED, 400)
+
+    return connect_get, connect_post
+
+
+def _message(text: str, status_code: int) -> HTMLResponse:
+    return HTMLResponse(message_page(text), status_code=status_code, headers=security_headers())
+
+
+def _set_csrf_cookie(response: Response, request: Request, token: str) -> None:
+    secure = request.url.scheme == "https"
+    response.set_cookie(
+        CSRF_COOKIE,
+        token,
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+        path="/",
+        max_age=600,
+    )
+
+
+def _client_ip(request: Request) -> str:
+    if request.client is None or not request.client.host:
+        return "unknown"
+    return request.client.host
+
+
+def _form_str(value: object) -> str | None:
+    if isinstance(value, str):
+        return value
+    return None

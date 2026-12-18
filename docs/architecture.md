@@ -66,7 +66,7 @@ From `mcp` 2.3.0 `src/mcp/server/auth/routes.py`, as reviewed for this spec:
 | `/register` | When `ClientRegistrationOptions(enabled=True)` |
 | `/revoke` | When revocation options are enabled (off by default; Phase 2) |
 
-Metadata from that SDK advertises `code_challenge_methods_supported: ["S256"]`, `grant_types_supported: ["authorization_code", "refresh_token"]`, and client authentication methods `client_secret_post`, `client_secret_basic`, and `none`. It does not advertise CIMD.
+Metadata from that SDK advertises `code_challenge_methods_supported: ["S256"]` and `grant_types_supported: ["authorization_code", "refresh_token"]`. `mcp` 2.3.0's builder lists `client_secret_post` and `client_secret_basic` and omits `none`, even though public clients with `token_endpoint_auth_method=none` authenticate. This library's discovery rewrite adds `none`. It does not advertise CIMD.
 
 The SDK enforces `code_challenge_method` of `S256` and compares `base64url(sha256(code_verifier))` with the stored challenge. `validate_redirect_uri` requires the redirect URI to be one of the client's registered `redirect_uris`. The issuer URL must be HTTPS, except for `localhost`, `127.0.0.1`, or `[::1]`.
 
