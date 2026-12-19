@@ -21,9 +21,13 @@ classifiers = [
 ]
 dependencies = [
     "cryptography>=43",
+    "keyring>=25",
     "python-multipart>=0.0.9",
     "starlette>=0.37",
 ]
+
+[project.scripts]
+fastmcp-apikey-oauth = "fastmcp_apikey_oauth.cli:main"
 
 [project.optional-dependencies]
 mcp = ["mcp>=2.3,<3"]

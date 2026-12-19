@@ -2,10 +2,10 @@
 
 Drop-in Python library that turns any HTTP [FastMCP](https://gofastmcp.com/docs/servers/auth/authentication) or official Python MCP server into an OAuth 2.1 authorization server whose browser sign-in collects an **API key**. The IDE or agent stores the OAuth access token (and, when issued, the refresh token). `mcp.json` holds the server URL.
 
-Phase 1 is implemented in this repository and is not published to PyPI. Install it from a checkout. The snippets below are the public API in [`docs/spec/01-api-design.md`](docs/spec/01-api-design.md). Versions this spec is written against: MCP authorization [2026-07-28](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/docs/specification/2026-07-28/basic/authorization), PyPI `mcp` 2.3.0, PyPI `fastmcp` 4.2.10.
+`0.1.0` is available on PyPI. The snippets below are the public API in [`docs/spec/01-api-design.md`](docs/spec/01-api-design.md). Versions this spec is written against: MCP authorization [2026-07-28](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/docs/specification/2026-07-28/basic/authorization), PyPI `mcp` 2.3.0, PyPI `fastmcp` 4.2.10.
 
 ```bash
-pip install -e '.[fastmcp]'   # or '.[mcp]' for the official SDK
+pip install "fastmcp-apikey-oauth[fastmcp]"   # or "fastmcp-apikey-oauth[mcp]" for the official SDK
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 export FERNET_KEY='the-printed-value'
 ```
@@ -139,7 +139,62 @@ uvicorn.run(app, host="127.0.0.1", port=8000)
 
 The 1.x class is `FastMCP`, imported from `mcp.server.fastmcp`. Construct it with `auth_server_provider` and `auth` only — 1.30 raises if `token_verifier` is passed as well — then call `mount_key_form` and `finalize_app` the same way. `streamable_http_app()` on 1.x takes no keyword arguments; stateless mode is a setting on the server.
 
-Run the server over Streamable HTTP. MCP authorization applies to HTTP transports. stdio servers are out of scope. See [Architecture](docs/architecture.md).
+Run the server over Streamable HTTP. MCP authorization applies to HTTP transports. A stdio server cannot use that OAuth flow. Wrap it with the [`stdio` launcher](#stdio-launcher) instead. See [Architecture](docs/architecture.md).
+
+## stdio launcher
+
+HTTP servers use in-process MCP OAuth 2.1. stdio servers cannot: there is no `Authorization` header on a pipe, and MCP OAuth does not apply to stdio. `fastmcp-apikey-oauth stdio` is a local wrapper for that case. On the first run it opens an ephemeral `http://127.0.0.1:<port>/connect` page, stores the key in the OS keychain, and starts the real command with the key only in the child environment. Later runs reuse the keychain entry. `mcp.json` still holds no API key.
+
+```bash
+fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
+```
+
+Wrapper logs and the form URL go to stderr. stdout stays reserved for MCP JSON-RPC. The key is never printed and never passed as a CLI argument.
+
+`npx` stdio server:
+
+```json
+{
+  "mcpServers": {
+    "firecrawl": {
+      "command": "uvx",
+      "args": [
+        "fastmcp-apikey-oauth",
+        "stdio",
+        "--env-var",
+        "FIRECRAWL_API_KEY",
+        "--",
+        "npx",
+        "-y",
+        "firecrawl-mcp"
+      ]
+    }
+  }
+}
+```
+
+`uvx` stdio server:
+
+```json
+{
+  "mcpServers": {
+    "example": {
+      "command": "uvx",
+      "args": [
+        "fastmcp-apikey-oauth",
+        "stdio",
+        "--env-var",
+        "EXAMPLE_API_KEY",
+        "--",
+        "uvx",
+        "example-mcp-server"
+      ]
+    }
+  }
+}
+```
+
+The same launcher works with `python -m` or any other stdio command after `--`. Pass `--reset` to replace a stored key, `--service NAME` to pin the keychain slug, and `--no-browser` when the URL on stderr should be opened by hand. `fastmcp-apikey-oauth key status` and `key delete` inspect or remove a stored key without printing it. A ready-made `npx` config is in [`examples/clients/stdio-npx-mcp.json`](examples/clients/stdio-npx-mcp.json).
 
 ## Client quickstart
 

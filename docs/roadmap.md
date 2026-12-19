@@ -61,7 +61,7 @@ E2E in this phase repeats the Phase 1 client list against Option A, and adds:
 
 ## Out of scope until a later spec says otherwise
 
-- stdio OAuth.
+- stdio OAuth. MCP authorization still does not apply to stdio. The `stdio` launcher is a local keychain wrapper, not an authorization server on a pipe.
 - Form-mode elicitation for the API key.
 - Upstream OAuth proxying (use FastMCP `OAuthProxy`).
 - Claiming that a client encrypts tokens when its docs do not say so.

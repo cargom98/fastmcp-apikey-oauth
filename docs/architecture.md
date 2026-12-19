@@ -33,7 +33,8 @@ The official Python SDK documents the same boundary: `token_verifier` is consult
 Consequence for operators:
 
 - Kiro, Cursor, VS Code, Claude Code, Claude Desktop, and Windsurf can use this server only on the HTTP (or legacy SSE) entry, with a `url` / `serverUrl`.
-- A `command` + `env` stdio entry is the configuration shape this project exists to retire. Do not point a stdio server at `ApiKeyOAuthProvider`.
+- A `command` + `env` stdio entry that embeds the API key is the configuration shape this project exists to retire. Do not point a stdio server at `ApiKeyOAuthProvider`.
+- A stdio server that must stay on stdio can be launched with `fastmcp-apikey-oauth stdio`. That command is not MCP OAuth. It prompts once on an ephemeral loopback `/connect` page, stores the key in the OS keychain, and injects the key into the child environment. Wrapper output stays on stderr so stdout remains JSON-RPC.
 - Localhost is a valid HTTP deployment: `http://127.0.0.1:<port>/mcp` or `http://localhost:<port>/mcp`. Those two hostnames are not interchangeable to authorization servers that compare redirect URIs exactly. The client registers one of them; the server accepts that exact string.
 - A non-loopback deployment uses HTTPS. Authorization-server endpoints must be served over HTTPS. Redirect URIs must be loopback or HTTPS.
 
