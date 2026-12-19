@@ -19,3 +19,7 @@ Phase 1 lives in `src/fastmcp_apikey_oauth/`. Later work follows [docs/roadmap.m
 ## Reporting bugs
 
 Use GitHub issues for spec gaps and for implementation bugs that are not vulnerabilities. Security reports go through [SECURITY.md](SECURITY.md), not a public issue.
+
+## Releasing
+
+PyPI packaging, Trusted Publishing setup, and the `v0.1.0` GitHub Release steps are in [docs/releasing.md](docs/releasing.md). The package is not on PyPI until that first publish succeeds.

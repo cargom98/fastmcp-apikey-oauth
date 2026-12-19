@@ -14,7 +14,6 @@ authors = [{ name = "Carlos Gomez" }]
 keywords = ["mcp", "oauth", "fastmcp", "api-key"]
 classifiers = [
     "Development Status :: 3 - Alpha",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -40,8 +39,10 @@ dev = [
 ]
 
 [project.urls]
+Homepage = "https://github.com/cargom98/fastmcp-apikey-oauth"
 Documentation = "https://github.com/cargom98/fastmcp-apikey-oauth"
 Source = "https://github.com/cargom98/fastmcp-apikey-oauth"
+Issues = "https://github.com/cargom98/fastmcp-apikey-oauth/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fastmcp_apikey_oauth"]
