@@ -1,0 +1,363 @@
+"""Ephemeral browser prompt and child-process launch for stdio MCP servers.
+
+The wrapper never writes to stdout. MCP stdio uses stdout for JSON-RPC frames.
+"""
+
+from __future__ import annotations
+
+import hmac
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import webbrowser
+from collections.abc import Callable, Mapping, Sequence
+from http.cookies import CookieError, SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import FrameType
+from typing import IO, Any
+from urllib.parse import parse_qs, urlsplit
+
+from fastmcp_apikey_oauth.form import (
+    EMPTY_API_KEY,
+    KEY_REJECTED,
+    message_page,
+    security_headers,
+    stdio_connect_page,
+    stdio_connected_page,
+)
+from fastmcp_apikey_oauth.keychain import KeychainUnavailable, get_api_key, set_api_key
+from fastmcp_apikey_oauth.redact import register_secret
+
+CSRF_COOKIE = "apikey_oauth_csrf"
+_MAX_BODY = 64 * 1024
+_ENV_VAR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SLUG = re.compile(r"[^a-z0-9]+")
+_DEFAULT_TIMEOUT = 300.0
+
+
+class StdioLaunchError(Exception):
+    """The stdio launcher cannot collect a key or start the child."""
+
+
+def validate_env_var(env_var: str) -> str:
+    """Return ``env_var`` when it is a legal environment variable name."""
+
+    if not isinstance(env_var, str) or not _ENV_VAR.fullmatch(env_var):
+        raise StdioLaunchError("--env-var must be a name such as FIRECRAWL_API_KEY")
+    return env_var
+
+
+def command_slug(command: Sequence[str]) -> str:
+    """Deterministic keychain service slug derived from the wrapped command."""
+
+    parts: list[str] = []
+    for index, part in enumerate(command):
+        token = os.path.basename(part) if index == 0 else part
+        parts.append(token)
+    slug = _SLUG.sub("-", "-".join(parts).lower()).strip("-")
+    return slug or "stdio"
+
+
+def resolve_service_name(service: str | None, command: Sequence[str] | None) -> str:
+    """``--service`` wins. Otherwise slug the wrapped command."""
+
+    if service is not None:
+        cleaned = service.strip()
+        if not cleaned:
+            raise StdioLaunchError("--service must be a non-empty name")
+        slug = _SLUG.sub("-", cleaned.lower()).strip("-")
+        if not slug:
+            raise StdioLaunchError("--service must contain a letter or digit")
+        return slug
+    if not command:
+        raise StdioLaunchError("Pass --service NAME or a command after -- so the keychain entry can be named")
+    return command_slug(command)
+
+
+def strip_remainder(command: Sequence[str]) -> list[str]:
+    """Drop a leading ``--`` left by argparse.REMAINDER."""
+
+    values = list(command)
+    if values and values[0] == "--":
+        values = values[1:]
+    return values
+
+
+def eprint(message: str, stream: IO[str] | None = None) -> None:
+    """Write one status line to stderr. Never write wrapper output to stdout."""
+
+    target = sys.stderr if stream is None else stream
+    target.write(message + "\n")
+    target.flush()
+
+
+def load_or_prompt_api_key(
+    *,
+    service_name: str,
+    env_var: str,
+    command: Sequence[str],
+    reset: bool,
+    timeout: float,
+    open_browser: bool,
+    stderr: IO[str] | None = None,
+    prompt: Callable[..., str] | None = None,
+) -> str:
+    """Return a keychain hit, or run the ephemeral ``/connect`` prompt."""
+
+    if timeout <= 0:
+        raise StdioLaunchError("--timeout must be greater than 0")
+    if not reset:
+        stored = get_api_key(service_name, env_var)
+        if stored is not None:
+            register_secret(stored)
+            return stored
+    collector = prompt if prompt is not None else prompt_for_api_key
+    api_key = collector(
+        service_name=service_name,
+        env_var=env_var,
+        command=command,
+        timeout=timeout,
+        open_browser=open_browser,
+        stderr=stderr,
+    )
+    register_secret(api_key)
+    set_api_key(service_name, env_var, api_key)
+    return api_key
+
+
+def prompt_for_api_key(
+    *,
+    service_name: str,
+    env_var: str,
+    command: Sequence[str],
+    timeout: float = _DEFAULT_TIMEOUT,
+    open_browser: bool = True,
+    stderr: IO[str] | None = None,
+    on_listen: Callable[[int], None] | None = None,
+) -> str:
+    """Bind ``127.0.0.1:0``, collect a key on ``/connect``, then shut down."""
+
+    csrf_token = secrets.token_urlsafe(32)
+    submitted = threading.Event()
+    result: dict[str, str] = {}
+    command_text = " ".join(command)
+
+    def form_html(error: str | None = None) -> str:
+        return stdio_connect_page(
+            service_name=service_name,
+            env_var=env_var,
+            command=command_text,
+            csrf_token=csrf_token,
+            error=error,
+        )
+
+    class ConnectHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: object) -> None:
+            eprint(format % args, stderr)
+
+        def do_GET(self) -> None:
+            parsed = urlsplit(self.path)
+            if parsed.path != "/connect":
+                self._send(404, message_page("Not found"))
+                return
+            if "api_key" in parse_qs(parsed.query, keep_blank_values=True):
+                self._send(400, form_html(KEY_REJECTED))
+                return
+            self._send(200, form_html(), csrf=True)
+
+        def do_POST(self) -> None:
+            parsed = urlsplit(self.path)
+            if parsed.path != "/connect":
+                self._send(404, message_page("Not found"))
+                return
+            if "api_key" in parse_qs(parsed.query, keep_blank_values=True):
+                self._send(400, form_html(KEY_REJECTED))
+                return
+            fields = self._read_form()
+            if fields is None:
+                self._send(400, form_html(KEY_REJECTED))
+                return
+            form_csrf = _first(fields.get("csrf_token"))
+            cookie_csrf = _cookie_value(self.headers.get("Cookie"), CSRF_COOKIE)
+            api_key = _first(fields.get("api_key"))
+            if not _csrf_ok(form_csrf, cookie_csrf, csrf_token):
+                self._send(400, form_html(KEY_REJECTED))
+                return
+            if api_key is None or api_key.strip() == "":
+                self._send(400, form_html(EMPTY_API_KEY), csrf=True)
+                return
+            try:
+                set_api_key(service_name, env_var, api_key)
+            except KeychainUnavailable as exc:
+                eprint(str(exc), stderr)
+                self._send(500, message_page("The OS keychain is unavailable."))
+                return
+            result["api_key"] = api_key
+            self._send(200, stdio_connected_page())
+            submitted.set()
+
+        def _read_form(self) -> dict[str, list[str]] | None:
+            length_header = self.headers.get("Content-Length", "0")
+            try:
+                length = int(length_header)
+            except ValueError:
+                return None
+            if length < 0 or length > _MAX_BODY:
+                return None
+            body = self.rfile.read(length).decode("utf-8", errors="replace")
+            return parse_qs(body, keep_blank_values=True)
+
+        def _send(self, status: int, html: str, *, csrf: bool = False) -> None:
+            payload = html.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            for key, value in security_headers().items():
+                self.send_header(key, value)
+            if csrf:
+                self.send_header(
+                    "Set-Cookie",
+                    f"{CSRF_COOKIE}={csrf_token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600",
+                )
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ConnectHandler)
+    server.daemon_threads = True
+    host, port = server.server_address[:2]
+    if host != "127.0.0.1":
+        server.server_close()
+        raise StdioLaunchError("stdio connect server must bind 127.0.0.1")
+    thread = threading.Thread(target=server.serve_forever, name="stdio-connect", daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{int(port)}/connect"
+    eprint(f"Opening {url} ...", stderr)
+    if on_listen is not None:
+        on_listen(int(port))
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        if not submitted.wait(timeout):
+            raise StdioLaunchError(f"Timed out after {timeout:g} seconds waiting for the API key form")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    api_key = result.get("api_key")
+    if not api_key:
+        raise StdioLaunchError("The API key form closed without a key")
+    return api_key
+
+
+def run_child(
+    command: Sequence[str],
+    env_var: str,
+    api_key: str,
+    environ: Mapping[str, str] | None = None,
+) -> int:
+    """Spawn ``command`` with the key in the child environment. Inherit stdio."""
+
+    if not command:
+        raise StdioLaunchError("stdio requires a command after --")
+    child_env = dict(os.environ if environ is None else environ)
+    child_env[env_var] = api_key
+    try:
+        process = subprocess.Popen(
+            list(command),
+            stdin=sys.stdin,
+            stdout=sys.stdout,
+            stderr=sys.stderr,
+            env=child_env,
+        )
+    except FileNotFoundError as exc:
+        raise StdioLaunchError(f"Command not found: {command[0]}") from exc
+    except OSError as exc:
+        raise StdioLaunchError(f"Could not start {command[0]}: {exc}") from exc
+
+    def _forward(signum: int, _frame: FrameType | None) -> None:
+        if process.poll() is None:
+            process.send_signal(signum)
+
+    previous: dict[signal.Signals, Any] = {}
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        try:
+            previous[signum] = signal.signal(signum, _forward)
+        except (ValueError, OSError):
+            continue
+    try:
+        returncode = process.wait()
+    finally:
+        for signum, handler in previous.items():
+            try:
+                signal.signal(signum, handler)
+            except (ValueError, OSError):
+                continue
+    if returncode is None:
+        return 1
+    if returncode < 0:
+        return 128 + abs(returncode)
+    return returncode
+
+
+def launch_stdio(
+    *,
+    env_var: str,
+    command: Sequence[str],
+    service: str | None = None,
+    reset: bool = False,
+    timeout: float = _DEFAULT_TIMEOUT,
+    open_browser: bool = True,
+    stderr: IO[str] | None = None,
+) -> int:
+    """Collect or load the key, then run the wrapped stdio server."""
+
+    env_var = validate_env_var(env_var)
+    wrapped = strip_remainder(command)
+    if not wrapped:
+        raise StdioLaunchError("stdio requires a command after --")
+    service_name = resolve_service_name(service, wrapped)
+    api_key = load_or_prompt_api_key(
+        service_name=service_name,
+        env_var=env_var,
+        command=wrapped,
+        reset=reset,
+        timeout=timeout,
+        open_browser=open_browser,
+        stderr=stderr,
+    )
+    return run_child(wrapped, env_var, api_key)
+
+
+def _first(values: list[str] | None) -> str | None:
+    if not values:
+        return None
+    return values[0]
+
+
+def _cookie_value(header: str | None, name: str) -> str | None:
+    if not header:
+        return None
+    cookie = SimpleCookie()
+    try:
+        cookie.load(header)
+    except CookieError:
+        return None
+    morsel = cookie.get(name)
+    if morsel is None:
+        return None
+    return morsel.value
+
+
+def _csrf_ok(form_csrf: str | None, cookie_csrf: str | None, expected: str) -> bool:
+    if not form_csrf or not cookie_csrf:
+        return False
+    try:
+        return hmac.compare_digest(form_csrf, expected) and hmac.compare_digest(cookie_csrf, expected)
+    except (TypeError, ValueError):
+        return False

@@ -14,6 +14,12 @@ LOOPBACK_WARNING = (
     "Warning: the redirect host is loopback (localhost, 127.0.0.1, or ::1). "
     "Only continue if you started this sign-in from your own MCP client."
 )
+STDIO_KEYCHAIN_NOTICE = (
+    "The key is saved in the OS keychain and passed only to the child process environment. "
+    "It is not written to mcp.json."
+)
+STDIO_CONNECTED = "Connected — you can close this tab"
+EMPTY_API_KEY = "Enter an API key."
 
 _SECURITY_HEADERS = {
     "Cache-Control": "no-store",
@@ -33,6 +39,41 @@ def message_page(text: str) -> str:
     """A page with one escaped sentence and no form."""
 
     return _document("Connect an API key", f"<p>{escape(text)}</p>")
+
+
+def stdio_connect_page(
+    *,
+    service_name: str,
+    env_var: str,
+    command: str,
+    csrf_token: str,
+    error: str | None = None,
+) -> str:
+    """Password form for the stdio launcher. The key is a POST field."""
+
+    error_html = f"<p class='error'>{escape(error)}</p>" if error else ""
+    body = f"""
+{error_html}
+<h1>Connect an API key</h1>
+<p>{escape(STDIO_KEYCHAIN_NOTICE)}</p>
+<p>Service: {escape(service_name)}</p>
+<p>Command: {escape(command)}</p>
+<p>Environment variable: {escape(env_var)}</p>
+<form method="post" action="/connect">
+  <input type="hidden" name="csrf_token" value="{escape(csrf_token, quote=True)}">
+  <label>API key
+    <input type="password" name="api_key" autocomplete="off" required>
+  </label>
+  <button type="submit">Connect</button>
+</form>
+"""
+    return _document("Connect an API key", body)
+
+
+def stdio_connected_page() -> str:
+    """Confirmation after the stdio launcher stores a key."""
+
+    return message_page(STDIO_CONNECTED)
 
 
 def connect_page(

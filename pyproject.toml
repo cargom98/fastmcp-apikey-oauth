@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastmcp-apikey-oauth"
-version = "0.1.0"
+version = "0.2.0"
 description = "OAuth 2.1 facade that collects an API key during MCP browser sign-in"
 readme = "README.md"
 license = "MIT"
@@ -21,9 +21,13 @@ classifiers = [
 ]
 dependencies = [
     "cryptography>=43",
+    "keyring>=25",
     "python-multipart>=0.0.9",
     "starlette>=0.37",
 ]
+
+[project.scripts]
+fastmcp-apikey-oauth = "fastmcp_apikey_oauth.cli:main"
 
 [project.optional-dependencies]
 mcp = ["mcp>=2.3,<3"]

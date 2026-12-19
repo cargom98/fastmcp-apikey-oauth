@@ -69,13 +69,13 @@ The package version lives in `pyproject.toml` and `fastmcp_apikey_oauth.__versio
 ```bash
 git checkout main
 git pull origin main
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 3. On GitHub, open **Releases → Draft a new release**.
-4. Choose the existing tag `v0.1.0`.
-5. Set the release title to `v0.1.0` and publish the release.
+4. Choose the existing tag `v0.2.0`.
+5. Set the release title to `v0.2.0` and publish the release.
 
 Publishing the GitHub Release starts [`.github/workflows/publish.yml`](../.github/workflows/publish.yml). The `build` job produces the sdist and wheel. The `publish-pypi` job then uploads those artifacts with Trusted Publishing.
 

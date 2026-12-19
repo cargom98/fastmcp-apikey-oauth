@@ -1,6 +1,6 @@
 # Examples
 
-Both servers listen on `http://127.0.0.1:8000/mcp`. The files in `clients/` are URL-only. They do not contain an API key.
+Both servers listen on `http://127.0.0.1:8000/mcp`. The HTTP files in `clients/` are URL-only. They do not contain an API key. [`clients/stdio-npx-mcp.json`](clients/stdio-npx-mcp.json) wraps an `npx` stdio server with `fastmcp-apikey-oauth stdio`. That file also contains no API key.
 
 Generate a wrapping key and export it before starting a server:
 
