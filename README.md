@@ -1,8 +1,35 @@
 # fastmcp-apikey-oauth
 
-Drop-in Python library that turns any HTTP [FastMCP](https://gofastmcp.com/docs/servers/auth/authentication) or official Python MCP server into an OAuth 2.1 authorization server whose browser sign-in collects an **API key**. The IDE or agent stores the OAuth access token (and, when issued, the refresh token). `mcp.json` holds the server URL.
+Keep upstream API keys out of `mcp.json`. This package covers two MCP shapes: HTTP servers you write in Python, and any stdio server you launch from a client config.
 
-`0.1.0` is available on PyPI. The snippets below are the public API in [`docs/spec/01-api-design.md`](docs/spec/01-api-design.md). Versions this spec is written against: MCP authorization [2026-07-28](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/docs/specification/2026-07-28/basic/authorization), PyPI `mcp` 2.3.0, PyPI `fastmcp` 4.2.10.
+The visual docs page is [`docs/index.html`](docs/index.html). It is self-contained and also opens from a local `file://` URL. Package: [PyPI](https://pypi.org/project/fastmcp-apikey-oauth/). Source: [GitHub](https://github.com/cargom98/fastmcp-apikey-oauth).
+
+## Two ways to use `fastmcp-apikey-oauth`
+
+| | 1. In-process Python library | 2. Universal `stdio` CLI wrapper |
+| --- | --- | --- |
+| Use when | You are writing an HTTP MCP server in Python (`FastMCP` 4.x or official `mcp` SDK 2.x / 1.x) | The MCP server is already a stdio process: `npx`, `uvx`, `python -m`, Go, Rust, Docker, or any other command |
+| What the client stores | OAuth 2.1 access token (and refresh token when issued) | Nothing from this package. The wrapper reads the OS keyring and injects the key into the child environment |
+| What `mcp.json` holds | `"url"` only | `uvx fastmcp-apikey-oauth stdio ...` and the wrapped command. No API key |
+| Browser step | MCP OAuth 2.1 authorization-code + PKCE. `/connect` collects the API key | First run (or `--reset`) opens an ephemeral `http://127.0.0.1:<port>/connect` page. Later runs skip the browser |
+| Where the API key lives | Server token layer: Option B Fernet wrapping, or Option A encrypted store | OS keyring, encrypted by the operating system |
+| Protocol | MCP authorization 2026-07-28 on Streamable HTTP | Not MCP OAuth. stdio has no `Authorization` header |
+
+Install from PyPI:
+
+```bash
+pip install "fastmcp-apikey-oauth[fastmcp]"
+pip install "fastmcp-apikey-oauth[mcp]"
+uvx fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
+```
+
+`0.2.0` is the version in this tree. Live installs resolve the latest published release.
+
+## 1. In-process Python library (HTTP MCP servers)
+
+For MCP servers you build in Python. The library embeds an MCP OAuth 2.1 three-legged facade. The IDE or agent stores the OAuth tokens. `mcp.json` holds only `"url"`.
+
+The snippets below are the public API in [`docs/spec/01-api-design.md`](docs/spec/01-api-design.md). Versions this spec is written against: MCP authorization [2026-07-28](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/docs/specification/2026-07-28/basic/authorization), PyPI `mcp` 2.3.0, PyPI `fastmcp` 4.2.10.
 
 ```bash
 pip install "fastmcp-apikey-oauth[fastmcp]"   # or "fastmcp-apikey-oauth[mcp]" for the official SDK
@@ -12,7 +39,7 @@ export FERNET_KEY='the-printed-value'
 
 `FERNET_KEY` wraps tokens. It is not an API key and it does not go in `mcp.json`. Omitting both `fernet_keys` and `token_store` is refused: there is no plaintext key store.
 
-## Zero API keys in `mcp.json`
+### Zero API keys in `mcp.json`
 
 Local MCP configs are copied into git, dotfiles, and screenshots. Putting an upstream API key in `mcp.json`, `headers`, or `env` makes that file a credential.
 
@@ -53,17 +80,26 @@ sequenceDiagram
 
 The bearer token and the API key are different credentials. The server must not forward the MCP access token upstream. See [Security model](docs/spec/03-security-model.md).
 
-## A library, not a proxy in front of someone else's MCP server
+### Token storage
+
+| Mode | How it works | Revocation |
+| --- | --- | --- |
+| Option B | Stateless Fernet token wraps the API key. The client stores that token. The server holds the wrapping key. | Downstream per-key revocation: rotate or retire the wrapping key that sealed those tokens. Remote deployments should keep that wrapping key in KMS. |
+| Option A | Opaque tokens. The API key stays in an encrypted server-side store. | Per-session revocation: delete the grant, or `/revoke` once that endpoint is enabled. |
+
+Option B fits a single-user localhost process. Option A fits hosted or multi-user servers. Details: [Token storage](docs/spec/02-token-storage.md).
+
+### A library, not a proxy in front of someone else's MCP server
 
 [MCP-Key2OAuth](https://github.com/t0saki/MCP-Key2OAuth) is a Cloudflare Worker in front of an MCP server that already expects a bearer key. This project is the opposite shape: you own the Python tools, and the upstream is an API-key HTTP API. The OAuth facade, the token store, and `get_api_key()` run in-process, on the auth hooks FastMCP and the official SDK already expose. There is no second hop and no separate service to deploy for a localhost server.
 
-Use a standalone proxy when the MCP server is not yours. Use this library when you are writing the server.
+Use the `stdio` wrapper when the MCP server is not yours. Use this library when you are writing the HTTP server.
 
-## Usage
+### Usage
 
 `validate_key` runs once, when the browser form is submitted. Raise to reject the key. Do not log the key.
 
-### Standalone FastMCP 4.x
+#### Standalone FastMCP 4.x
 
 FastMCP attaches a full authorization server by subclassing `OAuthProvider` and passing `base_url` ([auth overview](https://gofastmcp.com/docs/servers/auth/authentication)). The adapter is that subclass.
 
@@ -93,7 +129,7 @@ async def search(query: str) -> str:
     ...
 ```
 
-### Official `mcp` SDK 2.x (`MCPServer`)
+#### Official `mcp` SDK 2.x (`MCPServer`)
 
 `mcp` 2.3.0 renamed `FastMCP` to `MCPServer` ([migration guide](https://py.sdk.modelcontextprotocol.io/migration/)). Current resource-server guidance prefers an external authorization server ([authorization](https://py.sdk.modelcontextprotocol.io/run/authorization/)). The embedded `auth_server_provider=` argument is the hook this library uses, together with `auth=`. `mcp` 2.3.0 and 1.30 reject passing `token_verifier=` in the same constructor. The SDK calls `load_access_token` for bearer checks, which is what sets `get_api_key()`. Unauthenticated routes such as the key form go through `@mcp.custom_route`.
 
@@ -135,21 +171,66 @@ uvicorn.run(app, host="127.0.0.1", port=8000)
 
 `AuthSettings` preserves a path-less URL with no added trailing slash (`url_preserve_empty_path` in `mcp` 2.3.0 `settings.py`). Pass the same issuer string everywhere. A one-character mismatch aborts discovery in clients that compare issuers exactly.
 
-### Official `mcp` SDK 1.x (`FastMCP`)
+#### Official `mcp` SDK 1.x (`FastMCP`)
 
 The 1.x class is `FastMCP`, imported from `mcp.server.fastmcp`. Construct it with `auth_server_provider` and `auth` only — 1.30 raises if `token_verifier` is passed as well — then call `mount_key_form` and `finalize_app` the same way. `streamable_http_app()` on 1.x takes no keyword arguments; stateless mode is a setting on the server.
 
-Run the server over Streamable HTTP. MCP authorization applies to HTTP transports. A stdio server cannot use that OAuth flow. Wrap it with the [`stdio` launcher](#stdio-launcher) instead. See [Architecture](docs/architecture.md).
+Run the server over Streamable HTTP. MCP authorization applies to HTTP transports. A stdio server cannot use that OAuth flow. Wrap it with the [`stdio` launcher](#2-universal-stdio-cli-wrapper) instead. See [Architecture](docs/architecture.md).
 
-## stdio launcher
+## 2. Universal `stdio` CLI wrapper
 
-HTTP servers use in-process MCP OAuth 2.1. stdio servers cannot: there is no `Authorization` header on a pipe, and MCP OAuth does not apply to stdio. `fastmcp-apikey-oauth stdio` is a local wrapper for that case. On the first run it opens an ephemeral `http://127.0.0.1:<port>/connect` page, stores the key in the OS keychain, and starts the real command with the key only in the child environment. Later runs reuse the keychain entry. `mcp.json` still holds no API key.
+Wraps any stdio MCP server directly inside `mcp.json` via `uvx fastmcp-apikey-oauth stdio ...` with zero API keys in `mcp.json`. Works for `npx`, `uvx`, `python -m`, Go, Rust, Docker, and any other stdio command.
+
+On the first run the wrapper opens an ephemeral `http://127.0.0.1:<port>/connect` browser prompt, stores the key encrypted in the OS keyring, shuts down the HTTP port, and injects the key only into the child process environment. Later runs reuse the keyring entry and skip the browser.
 
 ```bash
-fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
+uvx fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
 ```
 
 Wrapper logs and the form URL go to stderr. stdout stays reserved for MCP JSON-RPC. The key is never printed and never passed as a CLI argument.
+
+```mermaid
+sequenceDiagram
+    participant IDE as IDE mcp.json
+    participant Wrapper as fastmcp-apikey-oauth stdio
+    participant Browser
+    participant Keyring as OS keyring
+    participant Child as npx / uvx child
+
+    IDE->>Wrapper: spawn stdio command, no API key
+    Wrapper->>Keyring: lookup service:env-var
+    alt key missing or --reset
+        Wrapper->>Wrapper: bind 127.0.0.1:0
+        Wrapper->>Browser: open /connect
+        Browser->>Wrapper: POST /connect (CSRF + key)
+        Wrapper->>Keyring: store encrypted key
+        Wrapper->>Wrapper: shut down HTTP port
+    end
+    Wrapper->>Child: spawn with env var set
+    IDE->>Child: MCP JSON-RPC on stdin/stdout
+```
+
+### OS keyring storage
+
+Keys are stored under service `fastmcp-apikey-oauth` and username `{service}:{env_var}`. The operating system encrypts the secret. If no keyring backend is available, the launcher prints an error to stderr and exits. It does not fall back to a plaintext file.
+
+| OS | Store | How to inspect |
+| --- | --- | --- |
+| macOS | login Keychain | Keychain Access |
+| Windows | Windows Credential Manager | Generic Credentials |
+| Linux | Secret Service | GNOME Keyring or KWallet. Fails closed if unavailable |
+
+### Key management
+
+```bash
+fastmcp-apikey-oauth key status --env-var FIRECRAWL_API_KEY --service firecrawl
+fastmcp-apikey-oauth key delete --env-var FIRECRAWL_API_KEY --service firecrawl
+fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY --reset -- npx -y firecrawl-mcp
+```
+
+`key status` and `key delete` never print the key value. `--reset` ignores a stored key and prompts again. `--service NAME` pins the keyring slug. `--no-browser` prints the form URL on stderr for you to open by hand.
+
+### `mcp.json` examples
 
 `npx` stdio server:
 
@@ -194,7 +275,7 @@ Wrapper logs and the form URL go to stderr. stdout stays reserved for MCP JSON-R
 }
 ```
 
-The same launcher works with `python -m` or any other stdio command after `--`. Pass `--reset` to replace a stored key, `--service NAME` to pin the keychain slug, and `--no-browser` when the URL on stderr should be opened by hand. `fastmcp-apikey-oauth key status` and `key delete` inspect or remove a stored key without printing it. A ready-made `npx` config is in [`examples/clients/stdio-npx-mcp.json`](examples/clients/stdio-npx-mcp.json).
+The same launcher works with `python -m` or any other stdio command after `--`. A ready-made `npx` config is in [`examples/clients/stdio-npx-mcp.json`](examples/clients/stdio-npx-mcp.json).
 
 ## Client quickstart
 
@@ -230,7 +311,8 @@ Shared shape for clients that use `mcpServers` and a `url` field:
 - The API key is submitted in a POST body on the server's own page, with a CSRF token. It is never logged, never put in a query string, and never placed in token `claims`.
 - The consent page shows the redirect host and warns when that host is loopback. Dynamic registration can otherwise be aimed at another local port.
 - HTTPS is required for every non-loopback deployment.
-- Two storage modes: opaque tokens with an encrypted server-side store (hosted), or a stateless Fernet token that wraps the key (single-user localhost). Whoever holds the Fernet key can unwrap every token.
+- Two storage modes: opaque tokens with an encrypted server-side store (Option A, per-session revocation), or a stateless Fernet token that wraps the key (Option B). Whoever holds the Fernet wrapping key can unwrap every token it sealed. Remote Option B deployments should keep that wrapping key in KMS.
+- The `stdio` launcher stores the key in the OS keyring and injects it only into the child environment. Wrapper output stays on stderr.
 - This removes the key from MCP config and from git. It does not give you a scoped upstream grant. If the upstream API already has OAuth, use that.
 
 Details: [Threat model](docs/spec/03-security-model.md), [Token storage](docs/spec/02-token-storage.md).
@@ -239,7 +321,8 @@ Details: [Threat model](docs/spec/03-security-model.md), [Token storage](docs/sp
 
 | Doc | What it decides |
 | --- | --- |
-| [Architecture](docs/architecture.md) | Protocol flow, HTTP-only, browser form vs elicitation |
+| [HTML docs](docs/index.html) | Visual overview of both modes, diagrams, install, CLI, and storage |
+| [Architecture](docs/architecture.md) | Protocol flow, HTTP vs stdio wrapper, browser form vs elicitation |
 | [API design](docs/spec/01-api-design.md) | Package layout, `ApiKeyOAuthProvider`, adapters, `get_api_key()` |
 | [Token storage](docs/spec/02-token-storage.md) | Opaque store vs Fernet/JWE, rotation, revocation |
 | [Security model](docs/spec/03-security-model.md) | Threats and requirements |

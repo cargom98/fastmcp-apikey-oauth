@@ -22,4 +22,4 @@ Use GitHub issues for spec gaps and for implementation bugs that are not vulnera
 
 ## Releasing
 
-PyPI packaging, Trusted Publishing setup, and the `v0.1.0` GitHub Release steps are in [docs/releasing.md](docs/releasing.md). The package is not on PyPI until that first publish succeeds.
+PyPI packaging, Trusted Publishing setup, and GitHub Release steps are in [docs/releasing.md](docs/releasing.md). The package is published at https://pypi.org/project/fastmcp-apikey-oauth/.
