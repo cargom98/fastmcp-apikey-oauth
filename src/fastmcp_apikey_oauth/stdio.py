@@ -255,18 +255,35 @@ def prompt_for_api_key(
     return api_key
 
 
+def normalize_env_vars(env_var: str | Sequence[str]) -> list[str]:
+    """Return unique validated ``--env-var`` names, preserving order."""
+
+    values = [env_var] if isinstance(env_var, str) else list(env_var)
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in values:
+        name = validate_env_var(item)
+        if name not in seen:
+            seen.add(name)
+            cleaned.append(name)
+    if not cleaned:
+        raise StdioLaunchError("--env-var must be a name such as FIRECRAWL_API_KEY")
+    return cleaned
+
+
 def run_child(
     command: Sequence[str],
-    env_var: str,
-    api_key: str,
+    secrets: Mapping[str, str],
     environ: Mapping[str, str] | None = None,
 ) -> int:
-    """Spawn ``command`` with the key in the child environment. Inherit stdio."""
+    """Spawn ``command`` with the keys in the child environment. Inherit stdio."""
 
     if not command:
         raise StdioLaunchError("stdio requires a command after --")
+    if not secrets:
+        raise StdioLaunchError("stdio requires at least one --env-var")
     child_env = dict(os.environ if environ is None else environ)
-    child_env[env_var] = api_key
+    child_env.update(secrets)
     try:
         process = subprocess.Popen(
             list(command),
@@ -307,7 +324,7 @@ def run_child(
 
 def launch_stdio(
     *,
-    env_var: str,
+    env_var: str | Sequence[str],
     command: Sequence[str],
     service: str | None = None,
     reset: bool = False,
@@ -315,23 +332,25 @@ def launch_stdio(
     open_browser: bool = True,
     stderr: IO[str] | None = None,
 ) -> int:
-    """Collect or load the key, then run the wrapped stdio server."""
+    """Collect or load each key, then run the wrapped stdio server."""
 
-    env_var = validate_env_var(env_var)
+    env_vars = normalize_env_vars(env_var)
     wrapped = strip_remainder(command)
     if not wrapped:
         raise StdioLaunchError("stdio requires a command after --")
     service_name = resolve_service_name(service, wrapped)
-    api_key = load_or_prompt_api_key(
-        service_name=service_name,
-        env_var=env_var,
-        command=wrapped,
-        reset=reset,
-        timeout=timeout,
-        open_browser=open_browser,
-        stderr=stderr,
-    )
-    return run_child(wrapped, env_var, api_key)
+    secrets: dict[str, str] = {}
+    for env_var_name in env_vars:
+        secrets[env_var_name] = load_or_prompt_api_key(
+            service_name=service_name,
+            env_var=env_var_name,
+            command=wrapped,
+            reset=reset,
+            timeout=timeout,
+            open_browser=open_browser,
+            stderr=stderr,
+        )
+    return run_child(wrapped, secrets)
 
 
 def _first(values: list[str] | None) -> str | None:
