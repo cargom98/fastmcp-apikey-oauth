@@ -2,6 +2,18 @@
 
 All notable changes to `fastmcp-apikey-oauth` are listed here. The package version in `pyproject.toml` matches `fastmcp_apikey_oauth.__version__`.
 
+## v0.8.0 — 2026-12-21
+
+The `/connect` and `/manage` pages use a self-contained dark theme, an inline SVG logo, secret-field visibility toggles, and an in-place Step 1 probe.
+
+### Connect and manage pages
+
+- Dark palette, system UI fonts, and monospace for environment variable names, tool names, and service slugs. No external font or CDN requests.
+- Inline SVG logo on `/connect`, `/manage`, and completion pages. The same mark is saved as `docs/logo.svg`.
+- Each API-key field has an accessible show/hide button. Values stay `autocomplete="off"` and are never prefilled.
+- With JavaScript, Step 1 posts with `Accept: application/json`, shows a loading state, and opens the Read/Write picker on the same page. A failed probe leaves the typed values in place. **Back to API keys** returns to Step 1 without a reload. Save still submits the form.
+- Clients that do not send `Accept: application/json` still get the HTML form flow. CSRF checks, CSP nonces, and secret redaction are unchanged. JSON bodies never include an API key.
+
 ## v0.7.0 — 2026-12-21
 
 stdio startup no longer waits on the browser form before answering the MCP client.

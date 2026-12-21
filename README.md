@@ -1,5 +1,9 @@
 # fastmcp-apikey-oauth
 
+<p align="center">
+  <img src="docs/logo.svg" width="72" height="72" alt="fastmcp-apikey-oauth logo">
+</p>
+
 Keep upstream API keys out of `mcp.json`. This package covers two MCP shapes: HTTP servers you write in Python, and any stdio server you launch from a client config.
 
 The visual docs page is [`docs/index.html`](docs/index.html). It is self-contained and also opens from a local `file://` URL. Package: [PyPI](https://pypi.org/project/fastmcp-apikey-oauth/). Source: [GitHub](https://github.com/cargom98/fastmcp-apikey-oauth).
@@ -23,7 +27,7 @@ pip install "fastmcp-apikey-oauth[mcp]"
 uvx fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
 ```
 
-`0.7.0` is the version in this tree. Live installs resolve the latest published release.
+`0.8.0` is the version in this tree. Live installs resolve the latest published release.
 
 ## 1. In-process Python library (HTTP MCP servers)
 
@@ -149,6 +153,8 @@ attach_tool_permissions(mcp, provider)
 
 The official SDK uses the same helper from `fastmcp_apikey_oauth.mcp`. Without a tool source, `/connect` stays the original one-step form.
 
+`/connect` and `/manage` are self-contained dark pages: inline logo, system fonts, and a show/hide control on every secret field. With JavaScript, Step 1 tests the key and opens the tool picker without a reload. A standard HTML POST still works when the client does not ask for JSON.
+
 `attach_tool_permissions` also registers `update_api_key_and_permissions`. The user can ask the MCP client to call it. The tool returns a one-time `/manage?txn=...` URL bound to the current access token. The URL does not contain the API key or the bearer token. The page lets the user keep the current key or enter a new one (`validate_key` runs before a new key is stored), then shows the saved Read/Write choices already checked. A tool that was not in that saved list starts enabled when it is Read and disabled when it is Write. Save updates the active grant in place, including its refresh token, so the connected client picks up the new key and the new permissions without signing in again. The link expires after 10 minutes, works once, and uses the same CSRF cookie as `/connect`. The built-in tool stays callable even when the saved policy would hide it. Pass `register_manage_tool=False` to skip it, or call `add_manage_auth_tool(mcp, provider)` later. `create_manage_url()` on the provider and `create_current_manage_url()` build the same link.
 
 Classification uses MCP `annotations` first (`readOnlyHint: true` is Read; `readOnlyHint: false` or `destructiveHint: true` is Write). Otherwise the tool name is matched against read verbs such as `get`, `list`, `search`, and `lookup`. Any other name is Write. A tool added after Save is denied until the user updates permissions or connects again. `tools/list` omits denied tools. `tools/call` for a denied tool returns an error and does not run the tool. `current_tool_permissions()` reads the policy for the current request. A token issued by the one-step form has no policy, so every tool stays available. An Option B update applies for the life of this process, because the original key is sealed inside the token the client already holds. Option A writes the new ciphertext into the token store.
@@ -216,7 +222,7 @@ Run the server over Streamable HTTP. MCP authorization applies to HTTP transport
 
 Wraps any stdio MCP server directly inside `mcp.json` via `uvx fastmcp-apikey-oauth stdio ...` with zero API keys in `mcp.json`. Works for `npx`, `uvx`, `python -m`, Go, Rust, Docker, and any other stdio command.
 
-On the first run, or with `--reset`, the wrapper opens an ephemeral `http://127.0.0.1:<port>/connect` page and still answers the MCP client's `initialize` handshake immediately. Until the form is saved, `tools/list` exposes a single setup tool, `connect_api_key`. Calling it returns the local `/connect` URL (and reopens the browser unless `--no-browser` is set). Step 1 submits the API key. The wrapper starts the child once, sends MCP `initialize` and `tools/list`, and shuts that probe down. `--probe-timeout` (default 30 seconds) is how long that probe may take, which matters for a cold `npx` or `uvx` start. Step 2 lists the discovered tools as Read and Write. Read starts checked and Write starts unchecked. Save stores the key and the permission policy in the OS keychain. The key is not placed in a hidden field, a cookie, or the URL. The wrapper then starts the real child, proxies JSON-RPC, and sends `notifications/tools/list_changed` so the client refreshes the tool list without a manual reconnect. If the client exits before Save, `/connect` stays up until submit or `--timeout`, and the next launch reuses the stored key. Later runs reuse both keychain entries and skip the browser.
+On the first run, or with `--reset`, the wrapper opens an ephemeral `http://127.0.0.1:<port>/connect` page and still answers the MCP client's `initialize` handshake immediately. Until the form is saved, `tools/list` exposes a single setup tool, `connect_api_key`. Calling it returns the local `/connect` URL (and reopens the browser unless `--no-browser` is set). The page is self-contained: dark theme, inline logo, and a show/hide control on each secret field. Step 1 submits the API key. With JavaScript that submit stays on the same page while the wrapper starts the child once, sends MCP `initialize` and `tools/list`, and shuts that probe down. `--probe-timeout` (default 30 seconds) is how long that probe may take, which matters for a cold `npx` or `uvx` start. A failed probe shows the error without clearing the typed values. Step 2 lists the discovered tools as Read and Write. Read starts checked and Write starts unchecked. **Back to API keys** returns to Step 1 without a reload. Save stores the key and the permission policy in the OS keychain. A client that does not request JSON still gets the HTML form. The key is not placed in a hidden field, a cookie, the URL, or a JSON response. The wrapper then starts the real child, proxies JSON-RPC, and sends `notifications/tools/list_changed` so the client refreshes the tool list without a manual reconnect. If the client exits before Save, `/connect` stays up until submit or `--timeout`, and the next launch reuses the stored key. Later runs reuse both keychain entries and skip the browser.
 
 While the wrapped server is running, the wrapper proxies JSON-RPC on stdio. `tools/list` from the child is filtered to the saved tools. `tools/call` for anything else is rejected on stdout and is not forwarded. Wrapper logs stay on stderr. A key stored before tool permissions existed still launches the child directly, with no filter, until `--reset`.
 
@@ -377,6 +383,7 @@ Shared shape for clients that use `mcpServers` and a `url` field:
 - The consent page shows the redirect host and warns when that host is loopback. Dynamic registration can otherwise be aimed at another local port.
 - HTTPS is required for every non-loopback deployment.
 - Two storage modes: opaque tokens with an encrypted server-side store (Option A, per-session revocation), or a stateless Fernet token that wraps the key (Option B). Whoever holds the Fernet wrapping key can unwrap every token it sealed. Local HTTP servers keep that wrapping key in the OS keyring by default. Remote Option B deployments should pass `fernet_keys` and keep the wrapping key in KMS.
+- `/connect` and `/manage` keep a tight Content-Security-Policy, including a script nonce. The pages load no external fonts, scripts, or images. Secret fields are never prefilled.
 - The `stdio` launcher stores the key in the OS keyring and injects it only into the child environment. Wrapper output stays on stderr. HTTP wrapping keys use a separate `fernet:` keyring username so they do not collide with stdio API-key entries.
 - If the OS keyring is unavailable, HTTP servers fail closed unless `fernet_keys` is passed. The wrapping key is never written to a plaintext file and is never logged.
 - This removes the key from MCP config and from git. It does not give you a scoped upstream grant. If the upstream API already has OAuth, use that.
