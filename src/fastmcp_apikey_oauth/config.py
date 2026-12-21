@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Literal
 
+from fastmcp_apikey_oauth.keychain import KeychainUnavailable, get_or_create_wrapping_key
 from fastmcp_apikey_oauth.urls import default_resource_url, validate_base_url, validate_resource_url
 
 if TYPE_CHECKING:
@@ -75,6 +76,7 @@ def parse_provider_args(
     validate_key: ValidateKey,
     token_store: TokenStore | None = None,
     fernet_keys: Sequence[str] | None = None,
+    keyring_id: str | None = None,
     resource_url: str | None = None,
     access_token_ttl: timedelta = timedelta(hours=1),
     refresh_token_ttl: timedelta = timedelta(days=30),
@@ -91,16 +93,7 @@ def parse_provider_args(
         raise TypeError("validate_key must be a callable")
     issuer = validate_base_url(base_url)
     resource = validate_resource_url(resource_url or default_resource_url(issuer), issuer)
-    keys = tuple(fernet_keys or ())
-    if token_store is None and not keys:
-        raise ValueError(
-            "Pass fernet_keys for stateless tokens, or token_store and fernet_keys "
-            "for an opaque encrypted store. There is no plaintext API-key store."
-        )
-    if token_store is not None and not keys:
-        raise ValueError("token_store requires fernet_keys. The core encrypts the API key before the store sees it.")
-    if any(not isinstance(key, str) or not key for key in keys):
-        raise ValueError("fernet_keys must be url-safe base64 Fernet keys")
+    keys = _resolve_fernet_keys(fernet_keys, issuer=issuer, keyring_id=keyring_id)
     if refresh_token_rotation not in {"rotate", "reuse"}:
         raise ValueError("refresh_token_rotation must be 'rotate' or 'reuse'")
     _require_positive("access_token_ttl", access_token_ttl)
@@ -134,6 +127,32 @@ def parse_provider_args(
         form=form or FormOptions(),
         rate_limit=limit,
     )
+
+
+def _resolve_fernet_keys(
+    fernet_keys: Sequence[str] | None,
+    *,
+    issuer: str,
+    keyring_id: str | None,
+) -> tuple[str, ...]:
+    """Use explicit Fernet keys, or load/create one wrapping key in the OS keyring."""
+
+    if fernet_keys is not None:
+        keys = tuple(fernet_keys)
+        if not keys:
+            raise ValueError(
+                "fernet_keys must contain at least one Fernet key. "
+                "Omit fernet_keys to load or create a wrapping key in the OS keyring."
+            )
+        if any(not isinstance(key, str) or not key for key in keys):
+            raise ValueError("fernet_keys must be url-safe base64 Fernet keys")
+        return keys
+    if keyring_id is not None and (not isinstance(keyring_id, str) or not keyring_id):
+        raise ValueError("keyring_id must be a non-empty string")
+    try:
+        return (get_or_create_wrapping_key(issuer, keyring_id=keyring_id),)
+    except KeychainUnavailable as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def _require_positive(name: str, value: timedelta) -> None:

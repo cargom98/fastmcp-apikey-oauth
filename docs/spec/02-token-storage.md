@@ -21,6 +21,8 @@ Precedent, not code to copy blindly:
 
 Phase 1 ships Option B plus the `TokenStore` interface, with a memory backend for codes and transactions. Phase 2 ships SQLite and Redis backends that satisfy Option A. Hosted deployments should not ship on Option B.
 
+The Option B wrapping key is a Fernet key. When `fernet_keys` is omitted, the provider stores that key in the OS keyring under service `fastmcp-apikey-oauth` and username `fernet:{base_url}` (or `fernet:{keyring_id}`). A missing keyring backend fails closed. Operators may still pass `fernet_keys` for rotation, headless hosts, or KMS. The wrapping key is not written to a plaintext file and is not logged.
+
 ## What is encrypted
 
 Fernet (cryptography library): a message encrypted with it cannot be read or altered without the key. The key is 32 bytes, url-safe base64. Source: <https://cryptography.io/en/latest/fernet/>.

@@ -44,17 +44,22 @@ def test_https_off_loopback_is_allowed() -> None:
     assert config.base_url == "https://mcp.example.com"
 
 
-def test_missing_keys_and_store_is_refused() -> None:
-    with pytest.raises(ValueError, match="plaintext"):
-        parse_provider_args(base_url="http://127.0.0.1:8000", validate_key=accept_key())
+def test_empty_fernet_keys_are_refused() -> None:
+    with pytest.raises(ValueError, match="at least one Fernet key"):
+        parse_provider_args(
+            base_url="http://127.0.0.1:8000",
+            validate_key=accept_key(),
+            fernet_keys=[],
+        )
 
 
-def test_option_a_still_requires_a_fernet_key() -> None:
-    with pytest.raises(ValueError, match="fernet_keys"):
+def test_option_a_still_rejects_an_empty_fernet_key_list() -> None:
+    with pytest.raises(ValueError, match="at least one Fernet key"):
         parse_provider_args(
             base_url="http://127.0.0.1:8000",
             validate_key=accept_key(),
             token_store=MemoryStore(),
+            fernet_keys=[],
         )
 
 

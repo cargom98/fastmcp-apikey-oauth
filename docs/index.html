@@ -195,7 +195,7 @@
           </tr>
           <tr>
             <td>Where the key lives</td>
-            <td>Option B Fernet wrapping, or Option A encrypted server store.</td>
+            <td>Option B Fernet wrapping, or Option A encrypted server store. The wrapping key defaults to the OS keyring.</td>
             <td>OS keyring, encrypted by the operating system.</td>
           </tr>
         </tbody>
@@ -243,9 +243,7 @@
       <div class="code"><button class="copy" type="button">Copy</button><pre>pip install "fastmcp-apikey-oauth[fastmcp]"
 pip install "fastmcp-apikey-oauth[mcp]"
 uvx fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp</pre></div>
-      <p>HTTP servers also need a Fernet wrapping key. That key is not an API key and does not go in <code>mcp.json</code>.</p>
-      <div class="code"><button class="copy" type="button">Copy</button><pre>python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-export FERNET_KEY='the-printed-value'</pre></div>
+      <p>Local HTTP servers omit <code>fernet_keys</code>. The provider loads a Fernet wrapping key from the OS keyring, or creates one there on first run. That key is not an API key and does not go in <code>mcp.json</code>. Pass <code>fernet_keys</code> on remote or headless hosts, for KMS, or for key rotation.</p>
     </section>
 
     <section id="http">
@@ -326,7 +324,6 @@ mcp = FastMCP(
     auth=ApiKeyOAuthProvider(
         base_url="http://127.0.0.1:8000",
         validate_key=validate_key,
-        fernet_keys=[os.environ["FERNET_KEY"]],
     ),
 )</pre></div>
 
@@ -337,7 +334,6 @@ from fastmcp_apikey_oauth.mcp import ApiKeyOAuthProvider, finalize_app, mount_ke
 provider = ApiKeyOAuthProvider(
     base_url="http://127.0.0.1:8000",
     validate_key=validate_key,
-    fernet_keys=[os.environ["FERNET_KEY"]],
 )
 mcp = MCPServer("catalog", auth_server_provider=provider, auth=provider.auth_settings())
 mount_key_form(mcp, provider)</pre></div>
@@ -452,7 +448,7 @@ mount_key_form(mcp, provider)</pre></div>
 
     <section id="keyring">
       <h2>OS keyring storage</h2>
-      <p>Keys are stored under service <code>fastmcp-apikey-oauth</code> and username <code>{service}:{env_var}</code>. If no backend is available, the launcher fails closed and never writes a plaintext file.</p>
+      <p>stdio API keys are stored under service <code>fastmcp-apikey-oauth</code> and username <code>{service}:{env_var}</code>. Local HTTP servers store the Fernet wrapping key under the same service and username <code>fernet:{base_url}</code>, or <code>fernet:{keyring_id}</code> when set. If no backend is available, both paths fail closed and never write a plaintext file. Remote hosts should pass <code>fernet_keys</code> from the environment or from KMS.</p>
       <table>
         <thead>
           <tr><th>OS</th><th>Store</th><th>How to inspect</th></tr>
@@ -474,7 +470,7 @@ mount_key_form(mcp, provider)</pre></div>
         <tbody>
           <tr>
             <td>Option B</td>
-            <td>Stateless Fernet token wraps the API key. Remote deployments should keep the wrapping key in KMS.</td>
+            <td>Stateless Fernet token wraps the API key. Local servers keep the wrapping key in the OS keyring. Remote deployments should pass <code>fernet_keys</code> and keep that key in KMS.</td>
             <td>Downstream per-key revocation: rotate or retire the wrapping key that sealed those tokens.</td>
           </tr>
           <tr>
