@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
+from pathlib import Path
 
 TOOLS = [
     {
@@ -31,6 +33,9 @@ TOOLS = [
 
 
 def main() -> None:
+    pid_file = os.environ.get("FAKE_MCP_PID_FILE")
+    if pid_file:
+        Path(pid_file).write_text(str(os.getpid()), encoding="utf-8")
     for raw in sys.stdin:
         if not raw.strip():
             continue
@@ -79,6 +84,8 @@ def main() -> None:
             continue
         elif msg_id is not None:
             _send({"jsonrpc": "2.0", "id": msg_id, "result": {}})
+    if os.environ.get("FAKE_MCP_STAY_ALIVE") == "1":
+        time.sleep(120)
 
 
 def _send(payload: dict[str, object]) -> None:

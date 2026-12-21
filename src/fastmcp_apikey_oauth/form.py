@@ -29,6 +29,9 @@ STDIO_CONNECTED = "Connected — you can close this tab"
 EMPTY_API_KEY = "Enter an API key."
 UPDATE_KEY_REQUIRED = "Enter an API key, or keep the stored key."
 PROBE_FAILED = "The MCP server could not be started or did not list tools. Check the key and try again."
+PROBE_TIMEOUT = (
+    "The MCP server timed out starting up. Raise --probe-timeout and try again. Check the key if the timeout continues."
+)
 TOOLS_UNAVAILABLE = "Could not list tools. Try again."
 PERMISSIONS_TITLE = "Choose tool permissions"
 PERMISSIONS_INSTRUCTIONS = (
