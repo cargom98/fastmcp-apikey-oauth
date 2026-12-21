@@ -23,7 +23,7 @@ pip install "fastmcp-apikey-oauth[mcp]"
 uvx fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
 ```
 
-`0.4.0` is the version in this tree. Live installs resolve the latest published release.
+`0.5.0` is the version in this tree. Live installs resolve the latest published release.
 
 ## 1. In-process Python library (HTTP MCP servers)
 

@@ -86,7 +86,7 @@ def probe_stdio_tools(
                 "params": {
                     "protocolVersion": _PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": {"name": "fastmcp-apikey-oauth", "version": "0.4.0"},
+                    "clientInfo": {"name": "fastmcp-apikey-oauth", "version": "0.5.0"},
                 },
             }
         )
