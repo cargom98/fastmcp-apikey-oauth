@@ -49,6 +49,13 @@ class RedactingFilter(logging.Filter):
         return True
 
 
+def scrub(value: str) -> str:
+    """Return ``value`` with known secrets and Fernet tokens removed."""
+
+    scrubbed = _scrub(value)
+    return scrubbed if isinstance(scrubbed, str) else value
+
+
 def _scrub(value: object) -> object:
     if not isinstance(value, str):
         return value

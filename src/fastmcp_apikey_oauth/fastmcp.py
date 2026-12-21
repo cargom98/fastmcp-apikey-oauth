@@ -42,7 +42,14 @@ from fastmcp_apikey_oauth.config import (
 )
 from fastmcp_apikey_oauth.core import OAuthCore
 from fastmcp_apikey_oauth.discovery import registration_options, rewrite_discovery_routes
+from fastmcp_apikey_oauth.enforce import attach_tool_permissions as _attach_tool_permissions
 from fastmcp_apikey_oauth.http import connect_handlers
+
+
+def attach_tool_permissions(mcp: Any, provider: ApiKeyOAuthProvider) -> None:
+    """Enable tool discovery on ``/connect`` and enforce saved tool permissions."""
+
+    _attach_tool_permissions(mcp, provider)
 
 
 class ApiKeyOAuthProvider(OAuthProvider):
@@ -65,6 +72,9 @@ class ApiKeyOAuthProvider(OAuthProvider):
         accepted_scopes: frozenset[str] | None = None,
         form: FormOptions | None = None,
         rate_limit: RateLimit | None = None,
+        list_tools: Any = None,
+        mcp: Any = None,
+        server: Any = None,
     ) -> None:
         config = parse_provider_args(
             base_url=base_url,
@@ -83,13 +93,25 @@ class ApiKeyOAuthProvider(OAuthProvider):
             rate_limit=rate_limit,
         )
         self.config = config
-        self._state = SdkState(OAuthCore(config))
+        self._state = SdkState(OAuthCore(config, list_tools=list_tools))
+        source = mcp if mcp is not None else server
+        if source is not None:
+            from fastmcp_apikey_oauth.enforce import attach_tool_permissions
+
+            attach_tool_permissions(source, self)
         super().__init__(
             base_url=config.base_url,
             issuer_url=config.base_url,
             client_registration_options=registration_options(config.accepted_scopes),
             required_scopes=[],
         )
+
+    def bind_tool_source(self, server: Any) -> None:
+        """List tools from ``server`` on the two-step ``/connect`` page."""
+
+        from fastmcp_apikey_oauth.enforce import list_server_tools
+
+        self._state.core.set_list_tools(lambda: list_server_tools(server))
 
     @property
     def scopes_supported(self) -> list[str]:

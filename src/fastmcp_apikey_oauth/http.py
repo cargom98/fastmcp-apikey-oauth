@@ -31,7 +31,7 @@ def connect_handlers(
             rendered = await core.render_connect(txn)
         except CoreError:
             return _message(SIGN_IN_EXPIRED, 400)
-        response = HTMLResponse(rendered.html, status_code=200, headers=security_headers())
+        response = HTMLResponse(rendered.html, status_code=200, headers=security_headers(nonce=rendered.nonce))
         _set_csrf_cookie(response, request, rendered.csrf_token)
         return response
 
@@ -42,19 +42,35 @@ def connect_handlers(
         txn = _form_str(form.get("txn"))
         api_key = _form_str(form.get("api_key"))
         form_csrf = _form_str(form.get("csrf_token"))
-        result = await core.submit_key(
-            txn_id=txn,
-            api_key=api_key,
-            form_csrf=form_csrf,
-            cookie_csrf=request.cookies.get(CSRF_COOKIE),
-            client_ip=_client_ip(request),
-            api_key_in_query=False,
-        )
+        step = _form_str(form.get("step"))
+        if step == "permissions":
+            enabled = [value for value in form.getlist("tool") if isinstance(value, str)]
+            result = await core.submit_permissions(
+                txn_id=txn,
+                enabled_tools=enabled,
+                form_csrf=form_csrf,
+                cookie_csrf=request.cookies.get(CSRF_COOKIE),
+                client_ip=_client_ip(request),
+                api_key_in_query=False,
+            )
+        else:
+            result = await core.submit_key(
+                txn_id=txn,
+                api_key=api_key,
+                form_csrf=form_csrf,
+                cookie_csrf=request.cookies.get(CSRF_COOKIE),
+                client_ip=_client_ip(request),
+                api_key_in_query=False,
+            )
         if result.kind == "redirect" and result.redirect_url:
             redirect = RedirectResponse(result.redirect_url, status_code=302, headers=security_headers())
             return redirect
         if result.kind == "form" and result.html is not None:
-            form_response = HTMLResponse(result.html, status_code=result.status_code, headers=security_headers())
+            form_response = HTMLResponse(
+                result.html,
+                status_code=result.status_code,
+                headers=security_headers(nonce=result.nonce),
+            )
             if result.csrf_token:
                 _set_csrf_cookie(form_response, request, result.csrf_token)
             return form_response

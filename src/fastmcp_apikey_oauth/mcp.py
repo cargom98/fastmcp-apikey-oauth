@@ -75,6 +75,9 @@ class ApiKeyOAuthProvider:
         accepted_scopes: frozenset[str] | None = None,
         form: FormOptions | None = None,
         rate_limit: RateLimit | None = None,
+        list_tools: Any = None,
+        mcp: Any = None,
+        server: Any = None,
     ) -> None:
         config = parse_provider_args(
             base_url=base_url,
@@ -93,7 +96,19 @@ class ApiKeyOAuthProvider:
             rate_limit=rate_limit,
         )
         self.config = config
-        self._state = SdkState(OAuthCore(config))
+        self._state = SdkState(OAuthCore(config, list_tools=list_tools))
+        source = mcp if mcp is not None else server
+        if source is not None:
+            from fastmcp_apikey_oauth.enforce import attach_tool_permissions
+
+            attach_tool_permissions(source, self)
+
+    def bind_tool_source(self, server: Any) -> None:
+        """List tools from ``server`` on the two-step ``/connect`` page."""
+
+        from fastmcp_apikey_oauth.enforce import list_server_tools
+
+        self._state.core.set_list_tools(lambda: list_server_tools(server))
 
     def client_registration_options(self) -> ClientRegistrationOptions:
         """DCR on, with the accepted scopes. ``offline_access`` is in this list."""
@@ -176,6 +191,14 @@ class _CoreTokenVerifier:
 
     async def verify_token(self, token: str) -> AccessToken | None:
         return await self._provider.load_access_token(token)
+
+
+def attach_tool_permissions(mcp: Any, provider: ApiKeyOAuthProvider) -> None:
+    """Enable tool discovery on ``/connect`` and enforce saved tool permissions."""
+
+    from fastmcp_apikey_oauth.enforce import attach_tool_permissions as attach
+
+    attach(mcp, provider)
 
 
 def mount_key_form(mcp: Any, provider: ApiKeyOAuthProvider) -> None:
