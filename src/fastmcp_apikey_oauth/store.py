@@ -12,6 +12,7 @@ a GET followed by a POST, so rendering must leave the transaction in place.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -85,6 +86,41 @@ class AccessTokenRecord:
     tool_permissions: dict[str, Any] | None = None
 
 
+@dataclass
+class PendingManage:
+    """A short-lived, single-use page that updates one existing grant.
+
+    ``current_secret`` and ``pending_secret`` are Fernet ciphertext. The API
+    key and the bearer token are not stored on this record.
+    """
+
+    txn_id: str
+    grant_id: str
+    client_id: str
+    created_at: datetime
+    expires_at: datetime
+    csrf_token: str | None = None
+    current_secret: str = ""
+    pending_secret: str | None = None
+    discovered_tools: list[dict[str, str]] | None = None
+    tool_permissions: dict[str, Any] | None = None
+    update_keys: tuple[str, ...] = ()
+
+
+@dataclass
+class GrantCredentialUpdate:
+    """Overlay for a Fernet-sealed token that the client already holds.
+
+    ``secret`` is Fernet ciphertext. ``None`` leaves the key sealed in the
+    token. Option A updates the grant records directly and does not need this.
+    """
+
+    secret: str | None
+    tool_permissions: dict[str, Any] | None
+    permissions_replaced: bool
+    expires_at: datetime
+
+
 class TokenStore(Protocol):
     """Pluggable storage. Option B may ignore access and refresh methods."""
 
@@ -118,6 +154,27 @@ class TokenStore(Protocol):
 
     async def jti_denied(self, jti: str) -> bool: ...
 
+    async def put_manage(self, txn: PendingManage) -> None: ...
+
+    async def get_manage(self, txn_id: str) -> PendingManage | None: ...
+
+    async def update_manage(self, txn: PendingManage) -> None: ...
+
+    async def pop_manage(self, txn_id: str) -> PendingManage | None: ...
+
+    async def update_grant_credentials(
+        self,
+        grant_id: str,
+        *,
+        secret: str | None = None,
+        tool_permissions: dict[str, Any] | None = None,
+        replace_permissions: bool = False,
+    ) -> int: ...
+
+    async def put_grant_update(self, keys: Sequence[str], update: GrantCredentialUpdate) -> None: ...
+
+    async def get_grant_update(self, key: str) -> GrantCredentialUpdate | None: ...
+
 
 @dataclass
 class MemoryStore:
@@ -133,6 +190,8 @@ class MemoryStore:
     _access: dict[bytes, AccessTokenRecord] = field(default_factory=dict)
     _denied: dict[str, datetime] = field(default_factory=dict)
     _grant_hashes: dict[str, set[bytes]] = field(default_factory=dict)
+    _manage: dict[str, PendingManage] = field(default_factory=dict)
+    _grant_updates: dict[str, GrantCredentialUpdate] = field(default_factory=dict)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def put_transaction(self, txn: PendingAuthorization) -> None:
@@ -223,6 +282,71 @@ class MemoryStore:
         async with self._lock:
             return self._jti_denied(jti)
 
+    async def put_manage(self, txn: PendingManage) -> None:
+        async with self._lock:
+            self._manage[txn.txn_id] = txn
+
+    async def get_manage(self, txn_id: str) -> PendingManage | None:
+        async with self._lock:
+            return self._live_manage(txn_id)
+
+    async def update_manage(self, txn: PendingManage) -> None:
+        async with self._lock:
+            current = self._live_manage(txn.txn_id)
+            if current is None:
+                return
+            self._manage[txn.txn_id] = txn
+
+    async def pop_manage(self, txn_id: str) -> PendingManage | None:
+        async with self._lock:
+            txn = self._live_manage(txn_id)
+            if txn is None:
+                return None
+            del self._manage[txn_id]
+            return txn
+
+    async def update_grant_credentials(
+        self,
+        grant_id: str,
+        *,
+        secret: str | None = None,
+        tool_permissions: dict[str, Any] | None = None,
+        replace_permissions: bool = False,
+    ) -> int:
+        async with self._lock:
+            count = 0
+            for digest in list(self._grant_hashes.get(grant_id, set())):
+                record = self._access.get(digest) or self._refresh.get(digest)
+                if record is None or record.grant_id != grant_id:
+                    continue
+                if secret is not None:
+                    record.secret = secret
+                if replace_permissions:
+                    record.tool_permissions = None if tool_permissions is None else dict(tool_permissions)
+                count += 1
+            return count
+
+    async def put_grant_update(self, keys: Sequence[str], update: GrantCredentialUpdate) -> None:
+        async with self._lock:
+            for key in keys:
+                if key:
+                    self._grant_updates[key] = update
+
+    async def get_grant_update(self, key: str) -> GrantCredentialUpdate | None:
+        async with self._lock:
+            return self._live_grant_update(key)
+
+    def get_grant_update_sync(self, key: str, now: datetime) -> GrantCredentialUpdate | None:
+        """Synchronous overlay read for ``resolve_bearer_sync`` on this store."""
+
+        update = self._grant_updates.get(key)
+        if update is None:
+            return None
+        if update.expires_at <= now:
+            self._grant_updates.pop(key, None)
+            return None
+        return update
+
     def jti_denied_sync(self, jti: str, now: datetime) -> bool:
         """Synchronous denylist read for ``get_api_key()`` fallback on this store."""
 
@@ -278,6 +402,24 @@ class MemoryStore:
             self._access.pop(token_hash, None)
             return None
         return record
+
+    def _live_manage(self, txn_id: str) -> PendingManage | None:
+        txn = self._manage.get(txn_id)
+        if txn is None:
+            return None
+        if txn.expires_at <= _wall_now():
+            self._manage.pop(txn_id, None)
+            return None
+        return txn
+
+    def _live_grant_update(self, key: str) -> GrantCredentialUpdate | None:
+        update = self._grant_updates.get(key)
+        if update is None:
+            return None
+        if update.expires_at <= _wall_now():
+            self._grant_updates.pop(key, None)
+            return None
+        return update
 
     def _jti_denied(self, jti: str) -> bool:
         expires_at = self._denied.get(jti)

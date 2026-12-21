@@ -12,7 +12,13 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from fastmcp_apikey_oauth.core import OAuthCore
 from fastmcp_apikey_oauth.errors import CoreError
-from fastmcp_apikey_oauth.form import RATE_LIMITED, SIGN_IN_EXPIRED, message_page, security_headers
+from fastmcp_apikey_oauth.form import (
+    MANAGE_EXPIRED,
+    RATE_LIMITED,
+    SIGN_IN_EXPIRED,
+    message_page,
+    security_headers,
+)
 
 CSRF_COOKIE = "apikey_oauth_csrf"
 
@@ -84,8 +90,78 @@ def connect_handlers(
     return connect_get, connect_post
 
 
-def _message(text: str, status_code: int) -> HTMLResponse:
-    return HTMLResponse(message_page(text), status_code=status_code, headers=security_headers())
+def manage_handlers(
+    core: OAuthCore,
+) -> tuple[
+    Callable[[Request], Awaitable[Response]],
+    Callable[[Request], Awaitable[Response]],
+]:
+    """Return the GET and POST callables mounted at ``/manage``."""
+
+    async def manage_get(request: Request) -> Response:
+        txn = request.query_params.get("txn")
+        try:
+            rendered = await core.render_manage(txn)
+        except CoreError:
+            return _message(MANAGE_EXPIRED, 400, title="Update an API key")
+        response = HTMLResponse(rendered.html, status_code=200, headers=security_headers(nonce=rendered.nonce))
+        _set_csrf_cookie(response, request, rendered.csrf_token)
+        return response
+
+    async def manage_post(request: Request) -> Response:
+        if "api_key" in request.query_params:
+            return _message(MANAGE_EXPIRED, 400, title="Update an API key")
+        form = await request.form()
+        txn = _form_str(form.get("txn"))
+        api_key = _form_str(form.get("api_key"))
+        form_csrf = _form_str(form.get("csrf_token"))
+        step = _form_str(form.get("step"))
+        keep_current = _form_str(form.get("keep_api_key")) == "yes"
+        if step == "permissions":
+            enabled = [value for value in form.getlist("tool") if isinstance(value, str)]
+            result = await core.submit_manage_permissions(
+                txn_id=txn,
+                enabled_tools=enabled,
+                form_csrf=form_csrf,
+                cookie_csrf=request.cookies.get(CSRF_COOKIE),
+                client_ip=_client_ip(request),
+                api_key_in_query=False,
+            )
+        else:
+            result = await core.submit_manage_key(
+                txn_id=txn,
+                api_key=api_key,
+                keep_current=keep_current,
+                form_csrf=form_csrf,
+                cookie_csrf=request.cookies.get(CSRF_COOKIE),
+                client_ip=_client_ip(request),
+                api_key_in_query=False,
+            )
+        if result.kind == "form" and result.html is not None:
+            form_response = HTMLResponse(
+                result.html,
+                status_code=result.status_code,
+                headers=security_headers(nonce=result.nonce),
+            )
+            if result.csrf_token:
+                _set_csrf_cookie(form_response, request, result.csrf_token)
+            return form_response
+        if result.status_code == 429:
+            headers = security_headers()
+            if result.retry_after is not None:
+                headers["Retry-After"] = str(result.retry_after)
+            return HTMLResponse(
+                message_page(RATE_LIMITED, title="Update an API key"),
+                status_code=429,
+                headers=headers,
+            )
+        return _message(MANAGE_EXPIRED, 400, title="Update an API key")
+
+    return manage_get, manage_post
+
+
+def _message(text: str, status_code: int, *, title: str = "Connect an API key") -> HTMLResponse:
+    return HTMLResponse(message_page(text, title=title), status_code=status_code, headers=security_headers())
 
 
 def _set_csrf_cookie(response: Response, request: Request, token: str) -> None:

@@ -6,7 +6,12 @@ either host SDK.
 """
 
 from fastmcp_apikey_oauth.config import ApiKeyOAuthConfig, FormOptions, RateLimit
-from fastmcp_apikey_oauth.context import current_api_key, current_tool_permissions, get_api_key
+from fastmcp_apikey_oauth.context import (
+    create_current_manage_url,
+    current_api_key,
+    current_tool_permissions,
+    get_api_key,
+)
 from fastmcp_apikey_oauth.errors import ApiKeyOAuthError, InvalidApiKey
 from fastmcp_apikey_oauth.permissions import ToolPermissionPolicy
 from fastmcp_apikey_oauth.store import MemoryStore, TokenStore
@@ -20,9 +25,10 @@ __all__ = [
     "RateLimit",
     "TokenStore",
     "ToolPermissionPolicy",
+    "create_current_manage_url",
     "current_api_key",
     "current_tool_permissions",
     "get_api_key",
 ]
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"

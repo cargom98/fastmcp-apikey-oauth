@@ -48,6 +48,8 @@ DCR lets any client that can reach `/register` attach a loopback redirect. Cloud
 
 The official simple-auth example has no CSRF token on its login form. This library requires one: a cookie scoped to the server origin, `SameSite=Lax`, `HttpOnly`, `Secure` when the scheme is `https`, and a matching hidden field. `POST /connect` without a match returns 400 and does not call `validate_key`.
 
+`/manage` uses the same cookie and the same response headers. Its transaction id is single-use, expires after 10 minutes, and is bound to an active access token. The URL does not contain the API key or the bearer token. A rejected `validate_key` leaves the stored grant unchanged. Step 2 HTML does not include the key.
+
 Clients should send and check OAuth `state`. The library stores `state` with the transaction and returns it unchanged on the redirect. It does not invent `state` when the client omitted it.
 
 ### HTTPS off localhost

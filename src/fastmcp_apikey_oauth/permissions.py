@@ -123,6 +123,11 @@ class ToolPermissionPolicy:
         return cls.from_dict(loaded)
 
 
+# Built-in HTTP tool that opens the in-place update page. Enforcement always
+# allows it, even when a saved policy would deny a tool of this name.
+MANAGE_TOOL_NAME = "update_api_key_and_permissions"
+
+
 def default_policy(tools: Sequence[ToolInfo]) -> ToolPermissionPolicy:
     """Read tools enabled, Write tools disabled."""
 
@@ -133,6 +138,51 @@ def default_policy(tools: Sequence[ToolInfo]) -> ToolPermissionPolicy:
         tools=mapping,
         known=tuple(tool.name for tool in tools),
     )
+
+
+def display_policy(existing: ToolPermissionPolicy | None, tools: Sequence[ToolInfo]) -> ToolPermissionPolicy:
+    """Checkbox state for Step 2.
+
+    Saved allow and deny choices stay checked as the user left them. A tool
+    that was not in the saved policy starts enabled when it is Read and
+    disabled when it is Write. ``None`` is the first-run default.
+    """
+
+    if existing is None:
+        return default_policy(tools)
+    previously = set(existing.tools) | set(existing.known)
+    mapping: dict[str, bool] = {}
+    for tool in tools:
+        if tool.name in previously:
+            mapping[tool.name] = existing.allows(tool.name)
+        else:
+            mapping[tool.name] = tool.category == "read"
+    read_names = [tool.name for tool in tools if tool.category == "read"]
+    write_names = [tool.name for tool in tools if tool.category == "write"]
+    allow_read = all(mapping[name] for name in read_names) if read_names else existing.allow_read
+    allow_write = all(mapping[name] for name in write_names) if write_names else existing.allow_write
+    return ToolPermissionPolicy(
+        allow_read=allow_read,
+        allow_write=allow_write,
+        tools=mapping,
+        known=tuple(tool.name for tool in tools),
+    )
+
+
+def format_permission_status(service_name: str, policy: ToolPermissionPolicy | None) -> str:
+    """One line for ``key status``. Tool names only. Never a secret."""
+
+    if policy is None:
+        return f"No tool permission policy stored for {service_name}."
+    ordered = list(policy.known)
+    for name in policy.tools:
+        if name not in ordered:
+            ordered.append(name)
+    allowed = [name for name in ordered if policy.allows(name)]
+    total = len(ordered)
+    if allowed:
+        return f"Tool permissions for {service_name}: {len(allowed)} of {total} tools allowed ({', '.join(allowed)})."
+    return f"Tool permissions for {service_name}: 0 of {total} tools allowed."
 
 
 def policy_from_selection(

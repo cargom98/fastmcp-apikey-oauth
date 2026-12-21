@@ -6,6 +6,12 @@ Step 1 checks the API key. Step 2 lists tools. Read tools start enabled and
 Write tools start disabled. Save stores that choice in the OAuth token.
 ``tools/list`` hides disabled tools. ``tools/call`` rejects them.
 
+After sign-in, ask the client to call ``update_api_key_and_permissions``.
+It returns a one-time ``/manage`` URL. The user can keep or replace the API
+key and edit the saved checkboxes. Save updates the current token in place.
+That tool stays callable even when other tools are turned off. Pass
+``register_manage_tool=False`` to ``attach_tool_permissions`` to skip it.
+
 The Fernet wrapping key is loaded from the OS keyring, or created there on
 first run. Pass ``fernet_keys`` when this process cannot use a keyring.
 """

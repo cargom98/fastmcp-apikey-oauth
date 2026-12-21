@@ -20,9 +20,19 @@ from fastmcp_apikey_oauth.config import ApiKeyOAuthConfig
 from fastmcp_apikey_oauth.context import register_core
 from fastmcp_apikey_oauth.crypto import FernetSecretBox
 from fastmcp_apikey_oauth.errors import CoreError, InvalidApiKey
-from fastmcp_apikey_oauth.form import KEY_REJECTED, TOOLS_UNAVAILABLE, connect_page, permissions_page
+from fastmcp_apikey_oauth.form import (
+    KEY_REJECTED,
+    TOOLS_UNAVAILABLE,
+    UPDATE_KEY_REQUIRED,
+    UPDATE_PERMISSIONS_INSTRUCTIONS,
+    connect_page,
+    manage_key_page,
+    permissions_page,
+    updated_page,
+)
 from fastmcp_apikey_oauth.permissions import (
     ToolPermissionPolicy,
+    display_policy,
     enabled_names_from_form,
     normalize_tools,
     policy_from_selection,
@@ -33,8 +43,10 @@ from fastmcp_apikey_oauth.redact import install_redacting_filter, logger, regist
 from fastmcp_apikey_oauth.store import (
     AccessTokenRecord,
     AuthorizationCodeRecord,
+    GrantCredentialUpdate,
     MemoryStore,
     PendingAuthorization,
+    PendingManage,
     RefreshTokenRecord,
     TokenStore,
 )
@@ -283,6 +295,143 @@ class OAuthCore:
         policy = policy_from_selection(tools, selected)
         return await self._issue_code(pending, api_key, permissions=policy)
 
+    async def create_manage_url(self, access_token: str) -> str | None:
+        """Return a single-use ``/manage?txn=`` URL for an active access token.
+
+        The URL identifies the management transaction. It does not contain the
+        API key or the bearer token. Returns ``None`` when ``access_token`` is
+        not an active token for this server.
+        """
+
+        material = await self._manage_material(access_token)
+        if material is None:
+            return None
+        grant_id, client_id, current_secret, permissions, update_keys = material
+        txn_id = secrets.token_urlsafe(32)
+        pending = PendingManage(
+            txn_id=txn_id,
+            grant_id=grant_id,
+            client_id=client_id,
+            created_at=self._now_dt(),
+            expires_at=self._after(self.config.txn_ttl.total_seconds()),
+            current_secret=current_secret,
+            tool_permissions=permissions,
+            update_keys=update_keys,
+        )
+        await self.store.put_manage(pending)
+        return self.config.base_url.rstrip("/") + "/manage?" + urlencode({"txn": txn_id})
+
+    async def render_manage(self, txn_id: str | None) -> RenderedConnect:
+        pending = await self._require_manage(txn_id)
+        if pending.csrf_token is None:
+            pending.csrf_token = secrets.token_urlsafe(32)
+            await self.store.update_manage(pending)
+        assert pending.csrf_token is not None
+        if pending.pending_secret:
+            nonce = secrets.token_urlsafe(16)
+            tools = tools_from_payload(pending.discovered_tools)
+            html = permissions_page(
+                tools=tools,
+                csrf_token=pending.csrf_token,
+                nonce=nonce,
+                txn_id=pending.txn_id,
+                policy=display_policy(ToolPermissionPolicy.from_dict(pending.tool_permissions), tools),
+                instructions=UPDATE_PERMISSIONS_INSTRUCTIONS,
+                action="/manage",
+            )
+            return RenderedConnect(html=html, csrf_token=pending.csrf_token, nonce=nonce)
+        html = manage_key_page(
+            txn_id=pending.txn_id,
+            csrf_token=pending.csrf_token,
+            two_step=self.tool_discovery_enabled,
+        )
+        return RenderedConnect(html=html, csrf_token=pending.csrf_token)
+
+    async def submit_manage_key(
+        self,
+        *,
+        txn_id: str | None,
+        api_key: str | None,
+        keep_current: bool,
+        form_csrf: str | None,
+        cookie_csrf: str | None,
+        client_ip: str,
+        api_key_in_query: bool,
+    ) -> SubmitResult:
+        """Keep the grant's key, or replace it after ``validate_key`` accepts the new one."""
+
+        if api_key_in_query:
+            logger.info("rejected API key submitted in the query string")
+            return SubmitResult(kind="message", status_code=400, html=None)
+        pending = await self._manage_or_none(txn_id)
+        if pending is None or not _csrf_matches(pending.csrf_token, form_csrf, cookie_csrf):
+            logger.info("rejected manage submission")
+            return SubmitResult(kind="message", status_code=400, html=None)
+        retry = self._retry_after(client_ip)
+        if retry is not None:
+            logger.info("manage form rate limit reached")
+            return SubmitResult(kind="message", status_code=429, retry_after=retry)
+        submitted = api_key.strip() if isinstance(api_key, str) else ""
+        if submitted:
+            register_secret(submitted)
+            try:
+                await _invoke_validate_key(self.config.validate_key, submitted)
+            except (InvalidApiKey, ValueError):
+                logger.info("API key rejected")
+                self._record_failure(client_ip)
+                return await self._reject_manage_key(pending)
+            secret = self.box.encrypt(submitted.encode("utf-8"))
+        elif keep_current and pending.current_secret:
+            secret = pending.current_secret
+        else:
+            return await self._reject_manage_key(pending, error=UPDATE_KEY_REQUIRED)
+        if self.tool_discovery_enabled:
+            return await self._begin_manage_permissions(pending, secret)
+        popped = await self.store.pop_manage(pending.txn_id)
+        if popped is None:
+            return SubmitResult(kind="message", status_code=400, html=None)
+        await self._apply_manage(popped, secret=secret, permissions=None, replace_permissions=False)
+        return SubmitResult(kind="form", status_code=200, html=updated_page())
+
+    async def submit_manage_permissions(
+        self,
+        *,
+        txn_id: str | None,
+        enabled_tools: Sequence[str] | None,
+        form_csrf: str | None,
+        cookie_csrf: str | None,
+        client_ip: str,
+        api_key_in_query: bool,
+    ) -> SubmitResult:
+        """Save tool permissions, and the key chosen on Step 1, onto the active grant."""
+
+        if api_key_in_query:
+            logger.info("rejected API key submitted in the query string")
+            return SubmitResult(kind="message", status_code=400, html=None)
+        pending = await self._manage_or_none(txn_id)
+        if pending is None or not _csrf_matches(pending.csrf_token, form_csrf, cookie_csrf):
+            logger.info("rejected manage permission submission")
+            return SubmitResult(kind="message", status_code=400, html=None)
+        retry = self._retry_after(client_ip)
+        if retry is not None:
+            logger.info("manage form rate limit reached")
+            return SubmitResult(kind="message", status_code=429, retry_after=retry)
+        if not pending.pending_secret:
+            return SubmitResult(kind="message", status_code=400, html=None)
+        tools = tools_from_payload(pending.discovered_tools)
+        selected = enabled_names_from_form(list(enabled_tools or ()), tools)
+        policy = policy_from_selection(tools, selected)
+        popped = await self.store.pop_manage(pending.txn_id)
+        if popped is None or not popped.pending_secret:
+            return SubmitResult(kind="message", status_code=400, html=None)
+        await self._apply_manage(
+            popped,
+            secret=popped.pending_secret,
+            permissions=policy,
+            replace_permissions=True,
+        )
+        return SubmitResult(kind="form", status_code=200, html=updated_page())
+
     async def peek_authorization_code(self, code: str, client_id: str) -> AuthorizationCodeRecord | None:
         record = await self.store.peek_authorization_code(code)
         if record is None or record.client_id != client_id or self._expired(record.expires_at):
@@ -403,11 +552,12 @@ class OAuthCore:
             payload = self._decrypt_token(token, kind="access", now=now)
             if payload is None:
                 return None
-            if not isinstance(self.store, MemoryStore):
-                return _credential_from_payload(payload)
-            if self.store.jti_denied_sync(str(payload["jti"]), self._dt(now)):
+            if isinstance(self.store, MemoryStore) and self.store.jti_denied_sync(
+                str(payload["jti"]),
+                self._dt(now),
+            ):
                 return None
-            return _credential_from_payload(payload)
+            return _credential_from_payload(self._overlay_payload_sync(payload))
         if not isinstance(self.store, MemoryStore):
             return None
         record = self.store.get_access_token_sync(_token_hash(token), self._dt(now))
@@ -503,7 +653,8 @@ class OAuthCore:
         granted = tuple(str(payload.get("scope") or "").split()) if payload.get("scope") else ()
         if not set(scopes).issubset(set(granted)):
             raise CoreError("invalid_scope", "unknown scope")
-        api_key = payload.get("api_key")
+        overlaid = await self._overlay_payload(payload)
+        api_key = overlaid.get("api_key")
         if not isinstance(api_key, str):
             raise CoreError("invalid_grant", "refresh token is not valid")
         reuse = self.config.refresh_token_rotation == "reuse"
@@ -513,7 +664,7 @@ class OAuthCore:
             resource=str(payload["resource"]),
             scopes=tuple(scopes),
             existing_refresh=refresh_token if reuse else None,
-            permissions=_policy_from_payload(payload),
+            permissions=_policy_from_payload(overlaid),
         )
         if not reuse:
             await self.store.deny_jti(str(payload["jti"]), self._dt(float(payload["exp"])))
@@ -585,6 +736,7 @@ class OAuthCore:
                 scope=scope or "",
                 exp=access_expires_at,
                 iat=int(now),
+                grant_id=grant_id,
                 permissions=permissions,
             )
             if existing_refresh is None:
@@ -596,6 +748,7 @@ class OAuthCore:
                     scope=scope or "",
                     exp=refresh_expires_at,
                     iat=int(now),
+                    grant_id=grant_id,
                     permissions=permissions,
                 )
             else:
@@ -640,7 +793,7 @@ class OAuthCore:
             return None
         if await self.store.jti_denied(str(payload["jti"])):
             return None
-        return _credential_from_payload(payload)
+        return _credential_from_payload(await self._overlay_payload(payload))
 
     def _wrap(
         self,
@@ -652,6 +805,7 @@ class OAuthCore:
         scope: str,
         exp: int,
         iat: int,
+        grant_id: str,
         permissions: ToolPermissionPolicy | None = None,
     ) -> str:
         payload: dict[str, Any] = {
@@ -664,6 +818,7 @@ class OAuthCore:
             "iat": iat,
             "exp": exp,
             "jti": secrets.token_hex(16),
+            "grant_id": grant_id,
         }
         if permissions is not None:
             payload["tool_permissions"] = permissions.to_dict()
@@ -812,6 +967,174 @@ class OAuthCore:
             redirect_url=with_query(pending.redirect_uri, params),
         )
 
+    async def _manage_material(
+        self,
+        access_token: str,
+    ) -> tuple[str, str, str, dict[str, Any] | None, tuple[str, ...]] | None:
+        if not isinstance(access_token, str) or not access_token:
+            return None
+        if self.config.option_a:
+            record = await self.store.get_access_token(_token_hash(access_token))
+            if record is None or self._expired(record.expires_at):
+                return None
+            if not resources_match(record.resource, self.config.resource_url):
+                return None
+            if await self.store.jti_denied(record.jti):
+                return None
+            permissions = None if record.tool_permissions is None else dict(record.tool_permissions)
+            return (record.grant_id, record.client_id, record.secret, permissions, (record.grant_id,))
+        payload = self._decrypt_token(access_token, kind="access")
+        if payload is None or await self.store.jti_denied(str(payload["jti"])):
+            return None
+        overlaid = await self._overlay_payload(payload)
+        api_key = overlaid.get("api_key")
+        if not isinstance(api_key, str):
+            return None
+        register_secret(api_key)
+        grant_id = payload.get("grant_id")
+        if not isinstance(grant_id, str) or not grant_id:
+            grant_id = str(payload["jti"])
+        keys = {grant_id, str(payload["jti"])}
+        sibling = self._siblings.get(access_token)
+        if isinstance(sibling, str):
+            refresh_payload = self.box.decrypt_json(sibling)
+            if isinstance(refresh_payload, dict):
+                refresh_grant = refresh_payload.get("grant_id")
+                refresh_jti = refresh_payload.get("jti")
+                if isinstance(refresh_grant, str) and refresh_grant:
+                    keys.add(refresh_grant)
+                if isinstance(refresh_jti, str) and refresh_jti:
+                    keys.add(refresh_jti)
+        policy = overlaid.get("tool_permissions")
+        stored_policy = dict(policy) if isinstance(policy, dict) else None
+        current_secret = self.box.encrypt(api_key.encode("utf-8"))
+        update = await self._grant_update_for(payload)
+        if update is not None and update.secret:
+            current_secret = update.secret
+        return (grant_id, str(payload["client_id"]), current_secret, stored_policy, tuple(keys))
+
+    async def _apply_manage(
+        self,
+        pending: PendingManage,
+        *,
+        secret: str,
+        permissions: ToolPermissionPolicy | None,
+        replace_permissions: bool,
+    ) -> None:
+        stored = None if permissions is None else permissions.to_dict()
+        if self.config.option_a:
+            await self.store.update_grant_credentials(
+                pending.grant_id,
+                secret=secret,
+                tool_permissions=stored,
+                replace_permissions=replace_permissions,
+            )
+            return
+        update = GrantCredentialUpdate(
+            secret=secret,
+            tool_permissions=stored,
+            permissions_replaced=replace_permissions,
+            expires_at=self._after(self.config.refresh_token_ttl.total_seconds()),
+        )
+        await self.store.put_grant_update(pending.update_keys or (pending.grant_id,), update)
+
+    async def _begin_manage_permissions(self, pending: PendingManage, secret: str) -> SubmitResult:
+        try:
+            discovered = await _invoke_list_tools(self.list_tools)
+        except Exception:
+            logger.info("tool listing failed")
+            if pending.csrf_token is None:
+                pending.csrf_token = secrets.token_urlsafe(32)
+            html = manage_key_page(
+                txn_id=pending.txn_id,
+                csrf_token=pending.csrf_token or "",
+                error=TOOLS_UNAVAILABLE,
+                two_step=True,
+            )
+            return SubmitResult(kind="form", status_code=502, html=html, csrf_token=pending.csrf_token)
+        tools = normalize_tools(discovered)
+        pending.pending_secret = secret
+        pending.discovered_tools = tools_to_payload(tools)
+        if pending.csrf_token is None:
+            pending.csrf_token = secrets.token_urlsafe(32)
+        await self.store.update_manage(pending)
+        assert pending.csrf_token is not None
+        nonce = secrets.token_urlsafe(16)
+        html = permissions_page(
+            tools=tools,
+            csrf_token=pending.csrf_token,
+            nonce=nonce,
+            txn_id=pending.txn_id,
+            policy=display_policy(ToolPermissionPolicy.from_dict(pending.tool_permissions), tools),
+            instructions=UPDATE_PERMISSIONS_INSTRUCTIONS,
+            action="/manage",
+        )
+        return SubmitResult(kind="form", status_code=200, html=html, csrf_token=pending.csrf_token, nonce=nonce)
+
+    async def _reject_manage_key(self, pending: PendingManage, error: str = KEY_REJECTED) -> SubmitResult:
+        if pending.csrf_token is None:
+            pending.csrf_token = secrets.token_urlsafe(32)
+            await self.store.update_manage(pending)
+        assert pending.csrf_token is not None
+        html = manage_key_page(
+            txn_id=pending.txn_id,
+            csrf_token=pending.csrf_token,
+            error=error,
+            two_step=self.tool_discovery_enabled,
+        )
+        return SubmitResult(kind="form", status_code=401, html=html, csrf_token=pending.csrf_token)
+
+    async def _require_manage(self, txn_id: str | None) -> PendingManage:
+        pending = await self._manage_or_none(txn_id)
+        if pending is None:
+            raise CoreError("invalid_request", "update link expired")
+        return pending
+
+    async def _manage_or_none(self, txn_id: str | None) -> PendingManage | None:
+        if not txn_id:
+            return None
+        pending = await self.store.get_manage(txn_id)
+        if pending is None or self._expired(pending.expires_at):
+            return None
+        return pending
+
+    async def _overlay_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+        update = await self._grant_update_for(payload)
+        return self._apply_overlay(payload, update)
+
+    def _overlay_payload_sync(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._apply_overlay(payload, self._grant_update_for_sync(payload))
+
+    def _apply_overlay(self, payload: dict[str, Any], update: GrantCredentialUpdate | None) -> dict[str, Any]:
+        if update is None:
+            return payload
+        copied = dict(payload)
+        if update.secret:
+            api_key = self._decrypt_secret(update.secret)
+            if api_key:
+                register_secret(api_key)
+                copied["api_key"] = api_key
+        if update.permissions_replaced:
+            copied["tool_permissions"] = update.tool_permissions
+        return copied
+
+    async def _grant_update_for(self, payload: dict[str, Any]) -> GrantCredentialUpdate | None:
+        for key in _update_lookup_keys(payload):
+            update = await self.store.get_grant_update(key)
+            if update is not None:
+                return update
+        return None
+
+    def _grant_update_for_sync(self, payload: dict[str, Any]) -> GrantCredentialUpdate | None:
+        if not isinstance(self.store, MemoryStore):
+            return None
+        now = self._dt(self.clock())
+        for key in _update_lookup_keys(payload):
+            update = self.store.get_grant_update_sync(key, now)
+            if update is not None:
+                return update
+        return None
+
     def _retry_after(self, client_ip: str) -> int | None:
         now = self.clock()
         window = self.config.rate_limit.window.total_seconds()
@@ -855,6 +1178,17 @@ def pkce_matches(verifier: str, challenge: str) -> bool:
 
 def _token_hash(token: str) -> bytes:
     return hashlib.sha256(token.encode("utf-8")).digest()
+
+
+def _update_lookup_keys(payload: dict[str, Any]) -> list[str]:
+    keys: list[str] = []
+    grant_id = payload.get("grant_id")
+    if isinstance(grant_id, str) and grant_id:
+        keys.append(grant_id)
+    jti = payload.get("jti")
+    if isinstance(jti, str) and jti and jti not in keys:
+        keys.append(jti)
+    return keys
 
 
 def _credential_from_payload(payload: dict[str, Any]) -> ResolvedCredential:

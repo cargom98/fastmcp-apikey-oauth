@@ -175,6 +175,10 @@ Without a tool source, HTTP `/connect` stays one POST and the token carries no p
 
 The stdio wrapper probes the child with `initialize` and `tools/list`, shows the same page, and stores the policy in the OS keychain next to the API key. At runtime it proxies stdio JSON-RPC: `tools/list` is filtered and a disallowed `tools/call` is answered with an error and not forwarded. A key stored before a policy existed still inherits stdio until `--reset`. `key delete` removes the policy entry.
 
+`key update` opens the same loopback page for keys that are already stored, then exits. A blank field keeps the stored key. `--permissions-only` skips the key form. `stdio --reset` pre-checks a saved policy when one exists. `key status` and `key delete` accept repeated `--env-var`. `key status` prints allowed tool names and never prints a key.
+
+HTTP servers that call `attach_tool_permissions` also mount `/manage` and register `update_api_key_and_permissions` unless `register_manage_tool=False`. The tool returns `create_manage_url()` / `create_current_manage_url()`: a single-use `/manage?txn=` URL for the active access token. The transaction lives for the same 10 minute TTL as `/connect`, carries its own CSRF token, and is consumed on Save. A new key is passed to `validate_key` before the grant changes. Save replaces the Fernet ciphertext and the saved policy on the active access token and its refresh token. The built-in tool stays listable and callable when the saved policy would deny it. Option B applies that replacement for the life of the process. Option A stores it in `TokenStore`.
+
 ## Official `mcp` adapter
 
 `fastmcp_apikey_oauth.mcp.ApiKeyOAuthProvider` implements `OAuthAuthorizationServerProvider`. Methods the SDK defines (`src/mcp/server/auth/provider.py`):

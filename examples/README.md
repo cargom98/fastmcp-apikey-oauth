@@ -4,7 +4,7 @@ Both servers listen on `http://127.0.0.1:8000/mcp`. The HTTP files in `clients/`
 
 On first start, each HTTP example loads a Fernet wrapping key from the OS keyring, or creates one there. Tokens survive a server restart because that key stays in the keyring. The wrapping key is not an API key and does not belong in `mcp.json`.
 
-Tool permissions (two-step `/connect`, then Read/Write enforcement):
+Tool permissions (two-step `/connect`, then Read/Write enforcement). The server also exposes `update_api_key_and_permissions`, which returns a one-time `/manage` URL so a signed-in user can change the key or the saved checkboxes without reconnecting:
 
 ```bash
 pip install -e '.[fastmcp]'
