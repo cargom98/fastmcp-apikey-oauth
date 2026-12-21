@@ -65,6 +65,7 @@ class ApiKeyOAuthProvider:
         validate_key: ValidateKey,
         token_store: TokenStore | None = None,
         fernet_keys: Sequence[str] | None = None,
+        keyring_id: str | None = None,
         resource_url: str | None = None,
         access_token_ttl: timedelta = timedelta(hours=1),
         refresh_token_ttl: timedelta = timedelta(days=30),
@@ -98,11 +99,14 @@ The library rate-limits calls so the form is not an oracle for testing stolen ke
 ### Token store and Fernet keys
 
 - `token_store` set: Option A. The store persists opaque tokens. The core encrypts the API key before the store sees it. See [Token storage](02-token-storage.md).
-- `token_store` omitted and `fernet_keys` set: Option B. Access and refresh tokens are Fernet tokens. A `MemoryStore` still holds single-use codes and pending transactions for the life of the process.
-- Both omitted: the provider refuses to construct. There is no silent in-memory plaintext store of API keys.
-- Phase 1 default for the README examples: one Fernet key from the environment (`FERNET_KEY`), Option B. Documented as the localhost default, not the hosted default.
+- `token_store` omitted: Option B. Access and refresh tokens are Fernet tokens. A `MemoryStore` still holds single-use codes and pending transactions for the life of the process.
+- `fernet_keys` omitted (`None`): load the Fernet wrapping key from the OS keyring, or generate one on first run and save it there so tokens survive a restart. The keyring username is `fernet:{base_url}`, or `fernet:{keyring_id}` when `keyring_id` is set. That prefix keeps the entry apart from stdio API-key usernames `{service}:{env_var}`.
+- `fernet_keys` set: explicit override for remote or headless hosts, KMS-managed keys, and `MultiFernet` rotation. The keyring is not read.
+- `fernet_keys=[]` or any empty sequence: `ValueError`. An empty explicit argument does not fall back to the keyring.
+- If the OS keyring backend is unavailable and `fernet_keys` is omitted, construction fails closed. There is no plaintext wrapping-key file and no silent in-memory plaintext store of API keys.
+- Localhost default for the README examples: Option B with the OS keyring wrapping key. Hosted defaults stay explicit `fernet_keys` or KMS, not a machine keyring.
 
-`fernet_keys` is ordered like `MultiFernet`: the first key encrypts, every key decrypts.
+`fernet_keys` is ordered like `MultiFernet`: the first key encrypts, every key decrypts. Non-loopback `base_url` deployments still accept explicit `fernet_keys`. They may use the keyring default only when a backend is actually available; remote hosts should pass `fernet_keys` from the environment or from KMS.
 
 ### `resource_url`
 

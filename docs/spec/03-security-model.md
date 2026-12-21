@@ -17,7 +17,7 @@ It is not a scoped OAuth grant to the upstream API. A typical API key can do eve
 | Upstream API key | Option A: encrypted server store. Option B: inside the token the client stores, plus the wrapping key on the server. |
 | MCP access / refresh token | The client. See [Client compatibility](../client-compatibility.md) for what each vendor actually documents about that store. |
 | Authorization code, `/connect` transaction | Server memory or store, short TTL, single use. |
-| Fernet / KMS key | Server environment or KMS. Not in the repo. |
+| Fernet / KMS key | OS keyring on a local HTTP server, or the server environment / KMS when `fernet_keys` is passed. Not in the repo. Not in a plaintext file. |
 
 | Actor | Capability assumed |
 | --- | --- |
@@ -103,4 +103,5 @@ Authorization codes are single-use. A replay returns `invalid_grant`.
 - Replacing upstream OAuth. A scoped token from the upstream authorization server is a smaller blast radius than an API key wrapped for MCP.
 - Encrypting the client's token database. That is the client's job. This spec does not claim any IDE encrypts MCP access tokens unless that IDE's own docs say so. As of 2026-12-18, Claude Desktop's managed-MCP page says tokens are stored encrypted with OS secure storage. VS Code's 1.123 notes say the OAuth **client secret** is stored in OS-backed secret storage. Kiro's docs say the OAuth **client secret** in `~/.kiro/secrets.json` is not encrypted, and they do not document access-token storage. Cursor, Claude Code (for access tokens), and Windsurf do not document the access-token file in the pages reviewed. See [Client compatibility](../client-compatibility.md).
 - Speaking MCP OAuth on a stdio pipe. HTTP servers use the in-process authorization server. A stdio server can be wrapped with `fastmcp-apikey-oauth stdio`, which stores the key in the OS keychain and passes it only in the child environment. That launcher is not an OAuth authorization server.
+- Storing the HTTP Fernet wrapping key in a plaintext file when the OS keyring is unavailable. Construction fails closed unless the operator passes `fernet_keys`. Remote hosts should pass `fernet_keys` from the environment or from KMS.
 - Hiding the key from the server operator. The server has to possess the key to call the upstream API.

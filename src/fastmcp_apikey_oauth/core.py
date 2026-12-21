@@ -105,6 +105,8 @@ class OAuthCore:
     def __init__(self, config: ApiKeyOAuthConfig) -> None:
         install_redacting_filter()
         self.config = config
+        for key in config.fernet_keys:
+            register_secret(key)
         self.box = FernetSecretBox(config.fernet_keys)
         self.store: TokenStore = config.token_store if config.token_store is not None else MemoryStore()
         self.clock: Callable[[], float] = time.time

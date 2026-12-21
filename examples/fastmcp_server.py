@@ -1,12 +1,12 @@
 """Minimal FastMCP server. The client config holds the URL and no API key.
 
-python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-FERNET_KEY=... python examples/fastmcp_server.py
+python examples/fastmcp_server.py
+
+The Fernet wrapping key is loaded from the OS keyring, or created there on
+first run. Pass ``fernet_keys`` when this process cannot use a keyring.
 """
 
 from __future__ import annotations
-
-import os
 
 from fastmcp import FastMCP
 
@@ -27,7 +27,6 @@ def build_server() -> FastMCP:
     provider = ApiKeyOAuthProvider(
         base_url=BASE_URL,
         validate_key=validate_key,
-        fernet_keys=[os.environ["FERNET_KEY"]],
     )
     mcp = FastMCP(name="catalog", auth=provider)
 

@@ -20,7 +20,7 @@ Two processes exist only as objects:
 | Resource server | The MCP HTTP app | `401` plus protected-resource metadata. Accept `Authorization: Bearer` on `/mcp`. Refuse tokens whose audience is not this resource. |
 | Authorization server | Same app | Metadata, client registration, `/authorize`, `/token`, the API-key form, refresh, and optional revocation. |
 | Shared core | Library code both adapters call | Pending transactions, authorization codes, token records, key validation, CSRF, form HTML. |
-| Token store | In-process Fernet (Phase 1) or a shared encrypted store (Phase 2) | Where the API key lives after sign-in. See [Token storage](spec/02-token-storage.md). |
+| Token store | In-process Fernet (Phase 1) or a shared encrypted store (Phase 2) | Where the API key lives after sign-in. Local HTTP servers keep the Fernet wrapping key in the OS keyring unless `fernet_keys` is passed. See [Token storage](spec/02-token-storage.md). |
 
 The official `mcp` SDK 2.3.0 already serves the resource-server metadata and, when `auth_server_provider` is set, the authorization-server routes. Standalone FastMCP 4.2.10 does the same through `OAuthProvider`. The adapters are thin. They do not reimplement discovery.
 

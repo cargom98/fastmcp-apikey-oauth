@@ -23,7 +23,7 @@ pip install "fastmcp-apikey-oauth[mcp]"
 uvx fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
 ```
 
-`0.2.0` is the version in this tree. Live installs resolve the latest published release.
+`0.3.0` is the version in this tree. Live installs resolve the latest published release.
 
 ## 1. In-process Python library (HTTP MCP servers)
 
@@ -33,11 +33,9 @@ The snippets below are the public API in [`docs/spec/01-api-design.md`](docs/spe
 
 ```bash
 pip install "fastmcp-apikey-oauth[fastmcp]"   # or "fastmcp-apikey-oauth[mcp]" for the official SDK
-python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-export FERNET_KEY='the-printed-value'
 ```
 
-`FERNET_KEY` wraps tokens. It is not an API key and it does not go in `mcp.json`. Omitting both `fernet_keys` and `token_store` is refused: there is no plaintext key store.
+On localhost, omit `fernet_keys`. The provider loads a Fernet wrapping key from the OS keyring, or creates one there on first run, so tokens survive a restart. The wrapping key is not an API key and it does not go in `mcp.json`. Pass `fernet_keys` when the process cannot use a keyring, when you rotate keys, or when a remote host should keep the wrapping key in the environment or in KMS. An empty `fernet_keys=[]` is refused. There is no plaintext key store, and a missing keyring fails closed.
 
 ### Zero API keys in `mcp.json`
 
@@ -104,8 +102,6 @@ Use the `stdio` wrapper when the MCP server is not yours. Use this library when 
 FastMCP attaches a full authorization server by subclassing `OAuthProvider` and passing `base_url` ([auth overview](https://gofastmcp.com/docs/servers/auth/authentication)). The adapter is that subclass.
 
 ```python
-import os
-
 from fastmcp import FastMCP
 from fastmcp_apikey_oauth import get_api_key
 from fastmcp_apikey_oauth.fastmcp import ApiKeyOAuthProvider
@@ -119,7 +115,6 @@ mcp = FastMCP(
     auth=ApiKeyOAuthProvider(
         base_url="http://127.0.0.1:8000",
         validate_key=validate_key,
-        fernet_keys=[os.environ["FERNET_KEY"]],
     ),
 )
 
@@ -136,8 +131,6 @@ async def search(query: str) -> str:
 `finalize_app` rewrites discovery so the issuer string matches `base_url` exactly. `mcp` 1.x `AuthSettings` would otherwise add a trailing slash. It also drops `offline_access` from advertised scopes after Dynamic Client Registration has been allowed to accept that scope.
 
 ```python
-import os
-
 import uvicorn
 from mcp.server import MCPServer
 
@@ -150,7 +143,6 @@ async def validate_key(api_key: str) -> None:
 provider = ApiKeyOAuthProvider(
     base_url="http://127.0.0.1:8000",
     validate_key=validate_key,
-    fernet_keys=[os.environ["FERNET_KEY"]],
 )
 
 mcp = MCPServer(
@@ -170,6 +162,20 @@ uvicorn.run(app, host="127.0.0.1", port=8000)
 ```
 
 `AuthSettings` preserves a path-less URL with no added trailing slash (`url_preserve_empty_path` in `mcp` 2.3.0 `settings.py`). Pass the same issuer string everywhere. A one-character mismatch aborts discovery in clients that compare issuers exactly.
+
+Optional explicit wrapping keys, for rotation or a host without a keyring:
+
+```python
+import os
+
+provider = ApiKeyOAuthProvider(
+    base_url="https://mcp.example.com",
+    validate_key=validate_key,
+    fernet_keys=[os.environ["FERNET_KEY"]],
+)
+```
+
+`fernet_keys` is ordered like `MultiFernet`: the first key encrypts, every key decrypts. Remote deployments should keep that wrapping key in the environment or in KMS. The OS keyring default is scoped by `base_url` (or by optional `keyring_id`) under username `fernet:{base_url}`, separate from stdio entries named `{service}:{env_var}`.
 
 #### Official `mcp` SDK 1.x (`FastMCP`)
 
@@ -311,8 +317,9 @@ Shared shape for clients that use `mcpServers` and a `url` field:
 - The API key is submitted in a POST body on the server's own page, with a CSRF token. It is never logged, never put in a query string, and never placed in token `claims`.
 - The consent page shows the redirect host and warns when that host is loopback. Dynamic registration can otherwise be aimed at another local port.
 - HTTPS is required for every non-loopback deployment.
-- Two storage modes: opaque tokens with an encrypted server-side store (Option A, per-session revocation), or a stateless Fernet token that wraps the key (Option B). Whoever holds the Fernet wrapping key can unwrap every token it sealed. Remote Option B deployments should keep that wrapping key in KMS.
-- The `stdio` launcher stores the key in the OS keyring and injects it only into the child environment. Wrapper output stays on stderr.
+- Two storage modes: opaque tokens with an encrypted server-side store (Option A, per-session revocation), or a stateless Fernet token that wraps the key (Option B). Whoever holds the Fernet wrapping key can unwrap every token it sealed. Local HTTP servers keep that wrapping key in the OS keyring by default. Remote Option B deployments should pass `fernet_keys` and keep the wrapping key in KMS.
+- The `stdio` launcher stores the key in the OS keyring and injects it only into the child environment. Wrapper output stays on stderr. HTTP wrapping keys use a separate `fernet:` keyring username so they do not collide with stdio API-key entries.
+- If the OS keyring is unavailable, HTTP servers fail closed unless `fernet_keys` is passed. The wrapping key is never written to a plaintext file and is never logged.
 - This removes the key from MCP config and from git. It does not give you a scoped upstream grant. If the upstream API already has OAuth, use that.
 
 Details: [Threat model](docs/spec/03-security-model.md), [Token storage](docs/spec/02-token-storage.md).

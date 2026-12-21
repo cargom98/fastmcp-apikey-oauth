@@ -1,15 +1,17 @@
 """Minimal official SDK server (``MCPServer`` on 2.x, ``FastMCP`` on 1.x).
 
-    FERNET_KEY=... python examples/mcp_server.py
+    python examples/mcp_server.py
 
 Pass only ``auth_server_provider``. ``mcp`` 2.3.0 and 1.30 raise if
 ``token_verifier`` is passed as well. ``finalize_app`` keeps the issuer string
 exact, including on ``mcp`` 1.x where ``AuthSettings`` adds a trailing slash.
+
+The Fernet wrapping key is loaded from the OS keyring, or created there on
+first run. Pass ``fernet_keys`` when this process cannot use a keyring.
 """
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 import uvicorn
@@ -31,7 +33,6 @@ def build_server() -> tuple[Any, ApiKeyOAuthProvider]:
     provider = ApiKeyOAuthProvider(
         base_url=BASE_URL,
         validate_key=validate_key,
-        fernet_keys=[os.environ["FERNET_KEY"]],
     )
     try:
         from mcp.server import MCPServer
