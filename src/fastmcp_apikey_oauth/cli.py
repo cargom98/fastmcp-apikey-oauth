@@ -44,6 +44,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 reset=args.reset,
                 timeout=args.timeout,
                 open_browser=not args.no_browser,
+                probe_timeout=args.probe_timeout,
             )
         if args.command == "key":
             return _run_key(args)
@@ -83,6 +84,12 @@ def _parser() -> argparse.ArgumentParser:
     stdio.add_argument("--service", help="Keychain service slug. Defaults to a slug of the wrapped command.")
     stdio.add_argument("--reset", action="store_true", help="Ignore a stored key and prompt again.")
     stdio.add_argument("--timeout", type=float, default=300.0, help="Seconds to wait for the browser form.")
+    stdio.add_argument(
+        "--probe-timeout",
+        type=float,
+        default=30.0,
+        help="Seconds to wait for the wrapped MCP server to start and list tools.",
+    )
     stdio.add_argument("--no-browser", action="store_true", help="Print the form URL and do not open a browser.")
     stdio.add_argument("wrapped", nargs=argparse.REMAINDER, help="Command to run, usually after --.")
 
@@ -120,6 +127,12 @@ def _parser() -> argparse.ArgumentParser:
         help="Skip the key form and open the saved tool permissions. Fails if a key is missing.",
     )
     update.add_argument("--timeout", type=float, default=300.0, help="Seconds to wait for the browser form.")
+    update.add_argument(
+        "--probe-timeout",
+        type=float,
+        default=30.0,
+        help="Seconds to wait for the wrapped MCP server to start and list tools.",
+    )
     update.add_argument("--no-browser", action="store_true", help="Print the form URL and do not open a browser.")
     update.add_argument("wrapped", nargs=argparse.REMAINDER, help="Command to probe, usually after --.")
 
@@ -153,6 +166,7 @@ def _run_key(args: argparse.Namespace) -> int:
             permissions_only=args.permissions_only,
             timeout=args.timeout,
             open_browser=not args.no_browser,
+            probe_timeout=args.probe_timeout,
         )
     if args.key_command == "status":
         for env_var in env_vars:

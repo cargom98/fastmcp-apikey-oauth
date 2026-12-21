@@ -14,6 +14,25 @@ The `/connect` and `/manage` pages use a self-contained dark theme, an inline SV
 - With JavaScript, Step 1 posts with `Accept: application/json`, shows a loading state, and opens the Read/Write picker on the same page. A failed probe leaves the typed values in place. **Back to API keys** returns to Step 1 without a reload. Save still submits the form.
 - Clients that do not send `Accept: application/json` still get the HTML form flow. CSRF checks, CSP nonces, and secret redaction are unchanged. JSON bodies never include an API key.
 
+## v0.7.0 — 2026-12-21
+
+stdio startup no longer waits on the browser form before answering the MCP client.
+
+### Non-blocking `stdio` connect
+
+When one or more `--env-var` secrets are missing, or `--reset` is set, `fastmcp-apikey-oauth stdio` opens the loopback `/connect` page and immediately handles MCP JSON-RPC on stdin/stdout.
+
+- `initialize` is answered at once. The reply uses the client's `protocolVersion` when it is a string, otherwise `2025-06-18`. Capabilities include `tools.listChanged`.
+- `notifications/initialized` is accepted. `ping` returns an empty result.
+- Until Save, `tools/list` returns one setup tool, `connect_api_key` (`readOnlyHint: true`). Calling it returns the local `/connect` URL and, unless `--no-browser` is set, opens that page. Any other `tools/call` returns a tool error that points at the same URL. The URL never contains a secret.
+- After Save, the wrapper starts the real child with the stored keys, replays the client's `initialize` params, proxies JSON-RPC, and enforces the saved tool policy. It then sends `notifications/tools/list_changed` so the client can refresh the tool list without reconnecting.
+- If the MCP client closes stdin before Save, `/connect` stays up until the user submits (keys and permissions are stored for the next launch) or `--timeout` expires. The wrapper then exits without leaving the child running.
+- When every required key is already in the OS keychain and `--reset` is off, the previous fast path is unchanged.
+
+### `--probe-timeout`
+
+`stdio` and `key update` accept `--probe-timeout SECONDS` (default `30`, must be greater than 0). The value is passed to the child `initialize` + `tools/list` probe so a slow `npx` or `uvx` start is not cut off at 20 seconds. A probe timeout shows a form error that tells the user to raise `--probe-timeout`. Other probe failures keep the previous message. Neither message includes the API key.
+
 ## v0.6.0 — 2026-12-21
 
 Stored API keys and Read/Write tool permissions can be changed after the first sign-in.

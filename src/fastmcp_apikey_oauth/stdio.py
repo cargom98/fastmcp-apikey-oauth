@@ -26,6 +26,7 @@ from fastmcp_apikey_oauth.form import (
     EMPTY_API_KEY,
     KEY_REJECTED,
     PROBE_FAILED,
+    PROBE_TIMEOUT,
     UPDATE_KEY_REQUIRED,
     UPDATE_PERMISSIONS_INSTRUCTIONS,
     error_payload,
@@ -54,13 +55,20 @@ from fastmcp_apikey_oauth.permissions import (
     tools_to_payload,
 )
 from fastmcp_apikey_oauth.redact import register_secret
-from fastmcp_apikey_oauth.stdio_rpc import StdioProbeError, probe_stdio_tools, run_permission_proxy
+from fastmcp_apikey_oauth.stdio_rpc import (
+    StdioProbeError,
+    StdioProbeTimeout,
+    probe_stdio_tools,
+    run_deferred_stdio_connect,
+    run_permission_proxy,
+)
 
 CSRF_COOKIE = "apikey_oauth_csrf"
 _MAX_BODY = 256 * 1024
 _ENV_VAR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SLUG = re.compile(r"[^a-z0-9]+")
 _DEFAULT_TIMEOUT = 300.0
+_DEFAULT_PROBE_TIMEOUT = 30.0
 
 
 class StdioLaunchError(Exception):
@@ -129,6 +137,7 @@ def load_or_prompt_api_key(
     open_browser: bool,
     stderr: IO[str] | None = None,
     prompt: Callable[..., str] | None = None,
+    probe_timeout: float = _DEFAULT_PROBE_TIMEOUT,
 ) -> str:
     """Return a keychain hit, or run the ephemeral ``/connect`` prompt."""
 
@@ -141,6 +150,7 @@ def load_or_prompt_api_key(
         open_browser=open_browser,
         stderr=stderr,
         prompt=prompt,
+        probe_timeout=probe_timeout,
     )
     return secrets[env_var]
 
@@ -155,11 +165,14 @@ def load_or_prompt_stdio(
     open_browser: bool,
     stderr: IO[str] | None = None,
     prompt: Callable[..., Any] | None = None,
+    probe_timeout: float = _DEFAULT_PROBE_TIMEOUT,
 ) -> tuple[dict[str, str], ToolPermissionPolicy | None]:
     """Load stored keys, or run the two-step ``/connect`` prompt."""
 
     if timeout <= 0:
         raise StdioLaunchError("--timeout must be greater than 0")
+    if probe_timeout <= 0:
+        raise StdioLaunchError("--probe-timeout must be greater than 0")
     secrets: dict[str, str] = {}
     missing = False
     if not reset:
@@ -179,6 +192,7 @@ def load_or_prompt_stdio(
     prompt_kwargs: dict[str, Any] = {}
     if prompt is None:
         prompt_kwargs["existing_policy"] = policy
+        prompt_kwargs["probe_timeout"] = probe_timeout
     collected = collector(
         service_name=service_name,
         env_var=list(env_vars),
@@ -215,6 +229,7 @@ def prompt_for_api_key(
     open_browser: bool = True,
     stderr: IO[str] | None = None,
     on_listen: Callable[[int], None] | None = None,
+    probe_timeout: float = _DEFAULT_PROBE_TIMEOUT,
 ) -> str:
     """Collect keys through the two-step form and return the first key.
 
@@ -229,6 +244,7 @@ def prompt_for_api_key(
         open_browser=open_browser,
         stderr=stderr,
         on_listen=on_listen,
+        probe_timeout=probe_timeout,
     )
     env_vars = [env_var] if isinstance(env_var, str) else list(env_var)
     return secrets[env_vars[0]]
@@ -247,6 +263,7 @@ def prompt_for_stdio_connect(
     existing_policy: ToolPermissionPolicy | None = None,
     permissions_only: bool = False,
     allow_keep: bool = False,
+    probe_timeout: float = _DEFAULT_PROBE_TIMEOUT,
 ) -> tuple[dict[str, str], ToolPermissionPolicy]:
     """Bind ``127.0.0.1:0``, collect keys, list tools, save permissions, then shut down.
 
@@ -256,6 +273,86 @@ def prompt_for_stdio_connect(
     Save, so a failed probe leaves the stored key in place.
     """
 
+    session = begin_stdio_connect(
+        service_name=service_name,
+        env_var=env_var,
+        command=command,
+        open_browser=open_browser,
+        stderr=stderr,
+        on_listen=on_listen,
+        existing_secrets=existing_secrets,
+        existing_policy=existing_policy,
+        permissions_only=permissions_only,
+        allow_keep=allow_keep,
+        probe_timeout=probe_timeout,
+    )
+    try:
+        if not session.submitted.wait(timeout):
+            raise StdioLaunchError(f"Timed out after {timeout:g} seconds waiting for the API key form")
+        return session.credentials()
+    finally:
+        session.close()
+
+
+class StdioConnectSession:
+    """Loopback ``/connect`` server that can stay up while stdio JSON-RPC runs."""
+
+    def __init__(
+        self,
+        *,
+        url: str,
+        submitted: threading.Event,
+        result: dict[str, Any],
+        server: ThreadingHTTPServer,
+        thread: threading.Thread,
+        open_browser: bool,
+    ) -> None:
+        self.url = url
+        self.submitted = submitted
+        self._result = result
+        self._server = server
+        self._thread = thread
+        self._open_browser = open_browser
+        self._closed = False
+
+    def credentials(self) -> tuple[dict[str, str], ToolPermissionPolicy]:
+        stored = self._result.get("secrets")
+        policy = self._result.get("policy")
+        if not isinstance(stored, dict) or not stored or not isinstance(policy, ToolPermissionPolicy):
+            raise StdioLaunchError("The API key form closed without a key")
+        return {str(name): str(value) for name, value in stored.items()}, policy
+
+    def reopen(self) -> None:
+        if self._open_browser:
+            webbrowser.open(self.url)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
+
+
+def begin_stdio_connect(
+    *,
+    service_name: str,
+    env_var: str | Sequence[str],
+    command: Sequence[str],
+    open_browser: bool = True,
+    stderr: IO[str] | None = None,
+    on_listen: Callable[[int], None] | None = None,
+    existing_secrets: Mapping[str, str] | None = None,
+    existing_policy: ToolPermissionPolicy | None = None,
+    permissions_only: bool = False,
+    allow_keep: bool = False,
+    probe_timeout: float = _DEFAULT_PROBE_TIMEOUT,
+) -> StdioConnectSession:
+    """Start the loopback ``/connect`` server and return without waiting for Save."""
+
+    if probe_timeout <= 0:
+        raise StdioLaunchError("--probe-timeout must be greater than 0")
     env_vars = [env_var] if isinstance(env_var, str) else list(env_var)
     stored_secrets = {name: value for name, value in (existing_secrets or {}).items() if name in env_vars and value}
     for value in stored_secrets.values():
@@ -273,7 +370,12 @@ def prompt_for_stdio_connect(
                 f"No API key stored for {listed}. Run key update without --permissions-only to enter one."
             )
         try:
-            discovered = probe_stdio_tools(command, stored_secrets, stderr=stderr)
+            discovered = probe_stdio_tools(command, stored_secrets, timeout=probe_timeout, stderr=stderr)
+        except StdioProbeTimeout as exc:
+            raise StdioLaunchError(
+                "The MCP server timed out starting up. Raise --probe-timeout and try again. "
+                "The stored API key was not changed."
+            ) from exc
         except StdioProbeError as exc:
             raise StdioLaunchError(
                 "The MCP server could not be started or did not list tools. The stored API key was not changed."
@@ -377,7 +479,11 @@ def prompt_for_stdio_connect(
                 self._reject_key(nonce, message, wants_json=wants_json)
                 return
             try:
-                tools = probe_stdio_tools(command, collected, stderr=stderr)
+                tools = probe_stdio_tools(command, collected, timeout=probe_timeout, stderr=stderr)
+            except StdioProbeTimeout:
+                eprint("stdio tool probe timed out", stderr)
+                self._reject_key(nonce, PROBE_TIMEOUT, wants_json=wants_json)
+                return
             except StdioProbeError:
                 eprint("stdio tool probe failed", stderr)
                 self._reject_key(nonce, PROBE_FAILED, wants_json=wants_json)
@@ -482,18 +588,14 @@ def prompt_for_stdio_connect(
         on_listen(int(port))
     if open_browser:
         webbrowser.open(url)
-    try:
-        if not submitted.wait(timeout):
-            raise StdioLaunchError(f"Timed out after {timeout:g} seconds waiting for the API key form")
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-    stored = result.get("secrets")
-    policy = result.get("policy")
-    if not isinstance(stored, dict) or not stored or not isinstance(policy, ToolPermissionPolicy):
-        raise StdioLaunchError("The API key form closed without a key")
-    return {str(name): str(value) for name, value in stored.items()}, policy
+    return StdioConnectSession(
+        url=url,
+        submitted=submitted,
+        result=result,
+        server=server,
+        thread=thread,
+        open_browser=open_browser,
+    )
 
 
 def normalize_env_vars(env_var: str | Sequence[str]) -> list[str]:
@@ -572,6 +674,7 @@ def update_stdio_credentials(
     timeout: float = _DEFAULT_TIMEOUT,
     open_browser: bool = True,
     stderr: IO[str] | None = None,
+    probe_timeout: float = _DEFAULT_PROBE_TIMEOUT,
 ) -> int:
     """Open the loopback form, save the new key and permissions, then exit.
 
@@ -584,6 +687,8 @@ def update_stdio_credentials(
         raise StdioLaunchError("key update requires a command after --")
     if timeout <= 0:
         raise StdioLaunchError("--timeout must be greater than 0")
+    if probe_timeout <= 0:
+        raise StdioLaunchError("--probe-timeout must be greater than 0")
     service_name = resolve_service_name(service, wrapped)
     existing: dict[str, str] = {}
     missing: list[str] = []
@@ -611,6 +716,7 @@ def update_stdio_credentials(
         existing_policy=policy,
         permissions_only=permissions_only,
         allow_keep=not permissions_only,
+        probe_timeout=probe_timeout,
     )
     eprint(f"Updated the stored API key and tool permissions for {service_name}.", stderr)
     return 0
@@ -625,6 +731,7 @@ def launch_stdio(
     timeout: float = _DEFAULT_TIMEOUT,
     open_browser: bool = True,
     stderr: IO[str] | None = None,
+    probe_timeout: float = _DEFAULT_PROBE_TIMEOUT,
 ) -> int:
     """Collect or load each key, then run the wrapped stdio server."""
 
@@ -632,22 +739,64 @@ def launch_stdio(
     wrapped = strip_remainder(command)
     if not wrapped:
         raise StdioLaunchError("stdio requires a command after --")
+    if timeout <= 0:
+        raise StdioLaunchError("--timeout must be greater than 0")
+    if probe_timeout <= 0:
+        raise StdioLaunchError("--probe-timeout must be greater than 0")
     service_name = resolve_service_name(service, wrapped)
-    secrets, policy = load_or_prompt_stdio(
+    secrets: dict[str, str] = {}
+    missing = reset
+    if not reset:
+        for name in env_vars:
+            stored = get_api_key(service_name, name)
+            if stored is None:
+                missing = True
+                break
+            register_secret(stored)
+            secrets[name] = stored
+    policy = ToolPermissionPolicy.from_json(get_tool_permissions(service_name))
+    if not missing:
+        if policy is None:
+            return run_child(wrapped, secrets)
+        try:
+            return run_permission_proxy(wrapped, secrets, policy)
+        except StdioProbeError as exc:
+            raise StdioLaunchError(str(exc)) from exc
+
+    session = begin_stdio_connect(
         service_name=service_name,
-        env_vars=env_vars,
+        env_var=env_vars,
         command=wrapped,
-        reset=reset,
-        timeout=timeout,
         open_browser=open_browser,
         stderr=stderr,
+        existing_policy=policy,
+        probe_timeout=probe_timeout,
     )
-    if policy is None:
-        return run_child(wrapped, secrets)
+    closer = threading.Thread(
+        target=_close_connect_after_submit, args=(session,), name="stdio-connect-close", daemon=True
+    )
+    closer.start()
     try:
-        return run_permission_proxy(wrapped, secrets, policy)
-    except StdioProbeError as exc:
-        raise StdioLaunchError(str(exc)) from exc
+        try:
+            return run_deferred_stdio_connect(
+                wrapped,
+                connect_url=session.url,
+                submitted=session.submitted,
+                load_credentials=session.credentials,
+                timeout=timeout,
+                open_browser=open_browser,
+                probe_timeout=probe_timeout,
+                reopen_connect=session.reopen,
+            )
+        except StdioProbeError as exc:
+            raise StdioLaunchError(str(exc)) from exc
+    finally:
+        session.close()
+
+
+def _close_connect_after_submit(session: StdioConnectSession) -> None:
+    session.submitted.wait()
+    session.close()
 
 
 def _checked(fields: Mapping[str, list[str]], name: str) -> bool:
