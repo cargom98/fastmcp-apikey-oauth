@@ -20,7 +20,7 @@ from mcp.server.auth.provider import (
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
 
-from fastmcp_apikey_oauth.context import bind_api_key
+from fastmcp_apikey_oauth.context import bind_api_key, bind_tool_permissions
 from fastmcp_apikey_oauth.core import IssuedTokens, OAuthCore
 from fastmcp_apikey_oauth.errors import CoreError
 from fastmcp_apikey_oauth.urls import redirect_is_allowed
@@ -147,8 +147,10 @@ async def load_access_token(state: SdkState, token: str) -> AccessToken | None:
     resolved = await state.core.resolve_bearer(token)
     if resolved is None:
         bind_api_key(None)
+        bind_tool_permissions(None)
         return None
     bind_api_key(resolved.api_key)
+    bind_tool_permissions(resolved.tool_permissions)
     return AccessToken(
         token=token,
         client_id=resolved.client_id,

@@ -9,7 +9,13 @@ import argparse
 import sys
 from collections.abc import Sequence
 
-from fastmcp_apikey_oauth.keychain import KeychainUnavailable, delete_api_key, get_api_key
+from fastmcp_apikey_oauth.keychain import (
+    KeychainUnavailable,
+    delete_api_key,
+    delete_tool_permissions,
+    get_api_key,
+    get_tool_permissions,
+)
 from fastmcp_apikey_oauth.stdio import (
     StdioLaunchError,
     eprint,
@@ -111,17 +117,25 @@ def _run_key(args: argparse.Namespace) -> int:
     service_name = resolve_service_name(args.service, strip_remainder(args.wrapped))
     if args.key_command == "status":
         stored = get_api_key(service_name, env_var)
+        policy = get_tool_permissions(service_name)
         if stored is None:
             print(f"No API key stored for {service_name} ({env_var}).")
         else:
             print(f"API key stored for {service_name} ({env_var}).")
+        if policy is None:
+            print(f"No tool permission policy stored for {service_name}.")
+        else:
+            print(f"Tool permission policy stored for {service_name}.")
         return 0
     if args.key_command == "delete":
         removed = delete_api_key(service_name, env_var)
+        policy_removed = delete_tool_permissions(service_name)
         if removed:
             print(f"Deleted API key for {service_name} ({env_var}).")
         else:
             print(f"No API key stored for {service_name} ({env_var}).")
+        if policy_removed:
+            print(f"Deleted tool permission policy for {service_name}.")
         return 0
     raise StdioLaunchError("unknown key command")
 

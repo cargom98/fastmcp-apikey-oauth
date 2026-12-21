@@ -162,6 +162,7 @@
       <a href="#http">HTTP library</a>
       <a href="#stdio">stdio wrapper</a>
       <a href="#keyring">OS keyring</a>
+      <a href="#permissions">Tool permissions</a>
       <a href="#security">Security</a>
       <a href="#cli">CLI reference</a>
     </div>
@@ -459,6 +460,17 @@ mount_key_form(mcp, provider)</pre></div>
           <tr><td>Linux</td><td>Secret Service</td><td>GNOME Keyring or KWallet. Fails closed if unavailable.</td></tr>
         </tbody>
       </table>
+    </section>
+
+    <section id="permissions">
+      <h2>Tool permissions</h2>
+      <p>HTTP servers that call <code>attach_tool_permissions(mcp, provider)</code>, and every stdio launch, use a two-step <code>/connect</code> page. Step 1 tests the API key. Step 2 lists discovered tools under Read and Write. Read starts checked. Write starts unchecked. The API key stays in server memory until Save. It is not copied into the Step 2 page, a cookie, or the URL.</p>
+      <p>Annotations win: <code>readOnlyHint: true</code> is Read, and <code>readOnlyHint: false</code> or <code>destructiveHint: true</code> is Write. Other tools are classified from the name. Unknown names are Write. Tools added after Save are denied. <code>tools/list</code> hides denied tools. <code>tools/call</code> rejects them. HTTP tokens issued without a tool source keep the original one-step form and allow every tool. A stdio key stored before this flow still launches the child directly until <code>--reset</code>.</p>
+      <div class="code"><button class="copy" type="button">Copy</button><pre>from fastmcp_apikey_oauth.fastmcp import ApiKeyOAuthProvider, attach_tool_permissions
+
+provider = ApiKeyOAuthProvider(base_url="http://127.0.0.1:8000", validate_key=validate_key)
+mcp = FastMCP(name="catalog", auth=provider)
+attach_tool_permissions(mcp, provider)</pre></div>
     </section>
 
     <section id="security">

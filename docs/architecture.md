@@ -87,10 +87,12 @@ Form requirements (normative for the library):
 - `POST /connect` accepts the key only in the form body. Reject a key that arrives in the query string.
 - Bind the pending authorization (client id, redirect URI, `state`, PKCE challenge, `resource`, scopes) to `txn`, with a short TTL.
 - Show the client name and the redirect host. Warn when the redirect host is loopback. Escape every client-supplied string.
-- `Cache-Control: no-store`. `Content-Security-Policy: frame-ancestors 'none'` (or `X-Frame-Options`).
+- `Cache-Control: no-store`. `Content-Security-Policy` includes `frame-ancestors 'none'` (and `X-Frame-Options: DENY`). The permissions page may include one nonce-scoped script for category checkboxes. The form still submits without that script.
 - `Referrer-Policy: no-referrer`.
 
-After a successful POST the server creates a single-use authorization code (at least 160 bits of entropy; this library uses 256) bound to the PKCE challenge, client, redirect URI, and `resource`. TTL is 60 seconds by default, and must not exceed 300 seconds. The redirect includes `iss` set to the exact issuer string. The official simple-auth example's redirect, as described in review, carries `code` and `state` and does not document `iss`. This library adds `iss` because clients must validate it. Phase 1 tests confirm each target client accepts the parameter. Do not append `iss` twice if the host SDK already appends it.
+When a tool source is configured, the first successful POST does not issue the code. It holds the validated key in the pending transaction and renders Read and Write checkboxes. Read starts checked. Write starts unchecked. Save is the POST that creates the code. The key is not copied into that page. A server with no tool source still issues the code on the first POST.
+
+After a successful Save, or after the one-step POST, the server creates a single-use authorization code (at least 160 bits of entropy; this library uses 256) bound to the PKCE challenge, client, redirect URI, and `resource`. TTL is 60 seconds by default, and must not exceed 300 seconds. The redirect includes `iss` set to the exact issuer string. The official simple-auth example's redirect, as described in review, carries `code` and `state` and does not document `iss`. This library adds `iss` because clients must validate it. Phase 1 tests confirm each target client accepts the parameter. Do not append `iss` twice if the host SDK already appends it.
 
 ## Scopes, refresh, and clients that send their own defaults
 

@@ -24,16 +24,33 @@ from urllib.parse import parse_qs, urlsplit
 from fastmcp_apikey_oauth.form import (
     EMPTY_API_KEY,
     KEY_REJECTED,
+    PROBE_FAILED,
     message_page,
+    permissions_page,
     security_headers,
     stdio_connect_page,
     stdio_connected_page,
 )
-from fastmcp_apikey_oauth.keychain import KeychainUnavailable, get_api_key, set_api_key
+from fastmcp_apikey_oauth.keychain import (
+    KeychainUnavailable,
+    get_api_key,
+    get_tool_permissions,
+    set_api_key,
+    set_tool_permissions,
+)
+from fastmcp_apikey_oauth.permissions import (
+    ToolInfo,
+    ToolPermissionPolicy,
+    enabled_names_from_form,
+    policy_from_selection,
+    tools_from_payload,
+    tools_to_payload,
+)
 from fastmcp_apikey_oauth.redact import register_secret
+from fastmcp_apikey_oauth.stdio_rpc import StdioProbeError, probe_stdio_tools, run_permission_proxy
 
 CSRF_COOKIE = "apikey_oauth_csrf"
-_MAX_BODY = 64 * 1024
+_MAX_BODY = 256 * 1024
 _ENV_VAR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SLUG = re.compile(r"[^a-z0-9]+")
 _DEFAULT_TIMEOUT = 300.0
@@ -108,51 +125,142 @@ def load_or_prompt_api_key(
 ) -> str:
     """Return a keychain hit, or run the ephemeral ``/connect`` prompt."""
 
+    secrets, _policy = load_or_prompt_stdio(
+        service_name=service_name,
+        env_vars=[env_var],
+        command=command,
+        reset=reset,
+        timeout=timeout,
+        open_browser=open_browser,
+        stderr=stderr,
+        prompt=prompt,
+    )
+    return secrets[env_var]
+
+
+def load_or_prompt_stdio(
+    *,
+    service_name: str,
+    env_vars: Sequence[str],
+    command: Sequence[str],
+    reset: bool,
+    timeout: float,
+    open_browser: bool,
+    stderr: IO[str] | None = None,
+    prompt: Callable[..., Any] | None = None,
+) -> tuple[dict[str, str], ToolPermissionPolicy | None]:
+    """Load stored keys, or run the two-step ``/connect`` prompt."""
+
     if timeout <= 0:
         raise StdioLaunchError("--timeout must be greater than 0")
+    secrets: dict[str, str] = {}
+    missing = False
     if not reset:
-        stored = get_api_key(service_name, env_var)
-        if stored is not None:
+        for env_var in env_vars:
+            stored = get_api_key(service_name, env_var)
+            if stored is None:
+                missing = True
+                break
             register_secret(stored)
-            return stored
-    collector = prompt if prompt is not None else prompt_for_api_key
-    api_key = collector(
+            secrets[env_var] = stored
+    else:
+        missing = True
+    policy = ToolPermissionPolicy.from_json(get_tool_permissions(service_name))
+    if not missing:
+        return secrets, policy
+    collector = prompt if prompt is not None else prompt_for_stdio_connect
+    collected = collector(
         service_name=service_name,
-        env_var=env_var,
+        env_var=list(env_vars),
         command=command,
         timeout=timeout,
         open_browser=open_browser,
         stderr=stderr,
     )
-    register_secret(api_key)
-    set_api_key(service_name, env_var, api_key)
-    return api_key
+    if isinstance(collected, str):
+        if len(env_vars) != 1:
+            raise StdioLaunchError("The API key form closed without a key")
+        secrets = {env_vars[0]: collected}
+        policy = None
+    elif isinstance(collected, tuple) and len(collected) == 2:
+        secrets = dict(collected[0])
+        policy = collected[1]
+    else:
+        raise StdioLaunchError("The API key form closed without a key")
+    for env_var, api_key in secrets.items():
+        register_secret(api_key)
+        set_api_key(service_name, env_var, api_key)
+    if policy is not None:
+        set_tool_permissions(service_name, policy.to_json())
+    return secrets, policy
 
 
 def prompt_for_api_key(
     *,
     service_name: str,
-    env_var: str,
+    env_var: str | Sequence[str],
     command: Sequence[str],
     timeout: float = _DEFAULT_TIMEOUT,
     open_browser: bool = True,
     stderr: IO[str] | None = None,
     on_listen: Callable[[int], None] | None = None,
 ) -> str:
-    """Bind ``127.0.0.1:0``, collect a key on ``/connect``, then shut down."""
+    """Collect keys through the two-step form and return the first key.
 
+    Prefer :func:`prompt_for_stdio_connect` when the permission policy is needed.
+    """
+
+    secrets, _policy = prompt_for_stdio_connect(
+        service_name=service_name,
+        env_var=env_var,
+        command=command,
+        timeout=timeout,
+        open_browser=open_browser,
+        stderr=stderr,
+        on_listen=on_listen,
+    )
+    env_vars = [env_var] if isinstance(env_var, str) else list(env_var)
+    return secrets[env_vars[0]]
+
+
+def prompt_for_stdio_connect(
+    *,
+    service_name: str,
+    env_var: str | Sequence[str],
+    command: Sequence[str],
+    timeout: float = _DEFAULT_TIMEOUT,
+    open_browser: bool = True,
+    stderr: IO[str] | None = None,
+    on_listen: Callable[[int], None] | None = None,
+) -> tuple[dict[str, str], ToolPermissionPolicy]:
+    """Bind ``127.0.0.1:0``, collect keys, list tools, save permissions, then shut down."""
+
+    env_vars = [env_var] if isinstance(env_var, str) else list(env_var)
     csrf_token = secrets.token_urlsafe(32)
     submitted = threading.Event()
-    result: dict[str, str] = {}
+    result: dict[str, Any] = {}
+    pending: dict[str, Any] = {}
     command_text = " ".join(command)
 
     def form_html(error: str | None = None) -> str:
         return stdio_connect_page(
             service_name=service_name,
-            env_var=env_var,
+            env_var=env_vars,
             command=command_text,
             csrf_token=csrf_token,
             error=error,
+        )
+
+    def permissions_html(nonce: str, error: str | None = None) -> str:
+        tools = tools_from_payload(pending.get("tools"))
+        policy = pending.get("policy")
+        return permissions_page(
+            tools=tools,
+            csrf_token=csrf_token,
+            nonce=nonce,
+            policy=policy if isinstance(policy, ToolPermissionPolicy) else None,
+            error=error,
+            stdio=True,
         )
 
     class ConnectHandler(BaseHTTPRequestHandler):
@@ -168,6 +276,10 @@ def prompt_for_api_key(
                 return
             if "api_key" in parse_qs(parsed.query, keep_blank_values=True):
                 self._send(400, form_html(KEY_REJECTED))
+                return
+            if pending.get("secrets"):
+                nonce = secrets.token_urlsafe(16)
+                self._send(200, permissions_html(nonce), csrf=True, nonce=nonce)
                 return
             self._send(200, form_html(), csrf=True)
 
@@ -185,20 +297,56 @@ def prompt_for_api_key(
                 return
             form_csrf = _first(fields.get("csrf_token"))
             cookie_csrf = _cookie_value(self.headers.get("Cookie"), CSRF_COOKIE)
-            api_key = _first(fields.get("api_key"))
             if not _csrf_ok(form_csrf, cookie_csrf, csrf_token):
                 self._send(400, form_html(KEY_REJECTED))
                 return
-            if api_key is None or api_key.strip() == "":
-                self._send(400, form_html(EMPTY_API_KEY), csrf=True)
+            step = _first(fields.get("step")) or "key"
+            if step == "permissions":
+                self._save_permissions(fields)
                 return
+            self._accept_keys(fields)
+
+        def _accept_keys(self, fields: dict[str, list[str]]) -> None:
+            collected: dict[str, str] = {}
+            for index, name in enumerate(env_vars):
+                field_name = "api_key" if index == 0 else f"api_key__{name}"
+                value = _first(fields.get(field_name))
+                if value is None or value.strip() == "":
+                    self._send(400, form_html(EMPTY_API_KEY), csrf=True)
+                    return
+                register_secret(value)
+                collected[name] = value
             try:
-                set_api_key(service_name, env_var, api_key)
+                tools = probe_stdio_tools(command, collected, stderr=stderr)
+            except StdioProbeError:
+                eprint("stdio tool probe failed", stderr)
+                self._send(400, form_html(PROBE_FAILED), csrf=True)
+                return
+            pending["secrets"] = collected
+            pending["tools"] = tools_to_payload(tools)
+            pending["discovered"] = tools
+            nonce = secrets.token_urlsafe(16)
+            self._send(200, permissions_html(nonce), csrf=True, nonce=nonce)
+
+        def _save_permissions(self, fields: dict[str, list[str]]) -> None:
+            stored = pending.get("secrets")
+            tools = pending.get("discovered")
+            if not isinstance(stored, dict) or not isinstance(tools, list):
+                self._send(400, form_html(KEY_REJECTED), csrf=True)
+                return
+            discovered = [tool for tool in tools if isinstance(tool, ToolInfo)]
+            selected = enabled_names_from_form(fields.get("tool"), discovered)
+            policy = policy_from_selection(discovered, selected)
+            try:
+                for name, api_key in stored.items():
+                    set_api_key(service_name, str(name), str(api_key))
+                set_tool_permissions(service_name, policy.to_json())
             except KeychainUnavailable as exc:
                 eprint(str(exc), stderr)
                 self._send(500, message_page("The OS keychain is unavailable."))
                 return
-            result["api_key"] = api_key
+            result["secrets"] = stored
+            result["policy"] = policy
             self._send(200, stdio_connected_page())
             submitted.set()
 
@@ -213,12 +361,12 @@ def prompt_for_api_key(
             body = self.rfile.read(length).decode("utf-8", errors="replace")
             return parse_qs(body, keep_blank_values=True)
 
-        def _send(self, status: int, html: str, *, csrf: bool = False) -> None:
+        def _send(self, status: int, html: str, *, csrf: bool = False, nonce: str | None = None) -> None:
             payload = html.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
-            for key, value in security_headers().items():
+            for key, value in security_headers(nonce=nonce).items():
                 self.send_header(key, value)
             if csrf:
                 self.send_header(
@@ -249,10 +397,11 @@ def prompt_for_api_key(
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
-    api_key = result.get("api_key")
-    if not api_key:
+    stored = result.get("secrets")
+    policy = result.get("policy")
+    if not isinstance(stored, dict) or not stored or not isinstance(policy, ToolPermissionPolicy):
         raise StdioLaunchError("The API key form closed without a key")
-    return api_key
+    return {str(name): str(value) for name, value in stored.items()}, policy
 
 
 def normalize_env_vars(env_var: str | Sequence[str]) -> list[str]:
@@ -339,18 +488,21 @@ def launch_stdio(
     if not wrapped:
         raise StdioLaunchError("stdio requires a command after --")
     service_name = resolve_service_name(service, wrapped)
-    secrets: dict[str, str] = {}
-    for env_var_name in env_vars:
-        secrets[env_var_name] = load_or_prompt_api_key(
-            service_name=service_name,
-            env_var=env_var_name,
-            command=wrapped,
-            reset=reset,
-            timeout=timeout,
-            open_browser=open_browser,
-            stderr=stderr,
-        )
-    return run_child(wrapped, secrets)
+    secrets, policy = load_or_prompt_stdio(
+        service_name=service_name,
+        env_vars=env_vars,
+        command=wrapped,
+        reset=reset,
+        timeout=timeout,
+        open_browser=open_browser,
+        stderr=stderr,
+    )
+    if policy is None:
+        return run_child(wrapped, secrets)
+    try:
+        return run_permission_proxy(wrapped, secrets, policy)
+    except StdioProbeError as exc:
+        raise StdioLaunchError(str(exc)) from exc
 
 
 def _first(values: list[str] | None) -> str | None:

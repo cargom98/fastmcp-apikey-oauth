@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from io import BytesIO
 from pathlib import Path
 
 import httpx
@@ -17,9 +18,11 @@ from keyring.backends.fail import Keyring as FailKeyring
 from keyring.errors import PasswordDeleteError
 
 from fastmcp_apikey_oauth.cli import main
-from fastmcp_apikey_oauth.form import STDIO_CONNECTED, STDIO_KEYCHAIN_NOTICE
-from fastmcp_apikey_oauth.keychain import KEYRING_SERVICE, credential_username
+from fastmcp_apikey_oauth.form import PROBE_FAILED, STDIO_CONNECTED, STDIO_KEYCHAIN_NOTICE
+from fastmcp_apikey_oauth.keychain import KEYRING_SERVICE, credential_username, permissions_username
+from fastmcp_apikey_oauth.permissions import ToolPermissionPolicy
 from fastmcp_apikey_oauth.stdio import command_slug, prompt_for_api_key
+from fastmcp_apikey_oauth.stdio_rpc import StdioProbeError, probe_stdio_tools, run_permission_proxy
 
 API_KEY = "sk-stdio-VERY-UNIQUE-API-KEY-7c21"
 NEW_KEY = "sk-stdio-RESET-API-KEY-1b90"
@@ -122,7 +125,7 @@ def test_cache_miss_connect_csrf_and_store(memory_keyring: MemoryKeyring) -> Non
         outcome["key"] = prompt_for_api_key(
             service_name=SERVICE,
             env_var=ENV_VAR,
-            command=["npx", "-y", "firecrawl-mcp"],
+            command=_fake_mcp_command(),
             timeout=10,
             open_browser=False,
             on_listen=on_listen,
@@ -140,7 +143,7 @@ def test_cache_miss_connect_csrf_and_store(memory_keyring: MemoryKeyring) -> Non
         assert 'method="post"' in page.text
         assert 'type="password"' in page.text
         assert "Service: demo" in page.text
-        assert "Command: npx -y firecrawl-mcp" in page.text
+        assert "fake_mcp_stdio.py" in page.text
         assert f"Environment variable: {ENV_VAR}" in page.text
         assert STDIO_KEYCHAIN_NOTICE in page.text
         assert API_KEY not in page.text
@@ -153,7 +156,19 @@ def test_cache_miss_connect_csrf_and_store(memory_keyring: MemoryKeyring) -> Non
         assert memory_keyring.get_password(KEYRING_SERVICE, _username()) is None
         empty = client.post("/connect", data={"csrf_token": csrf, "api_key": "   "})
         assert empty.status_code == 400
-        saved = client.post("/connect", data={"csrf_token": csrf, "api_key": API_KEY})
+        probed = client.post("/connect", data={"csrf_token": csrf, "step": "key", "api_key": API_KEY})
+        assert probed.status_code == 200
+        assert "Choose tool permissions" in probed.text
+        assert 'value="lookup_item"' in probed.text
+        assert 'value="remove_item"' in probed.text
+        assert "checked" in probed.text.split('value="lookup_item"', 1)[1].split(">", 1)[0]
+        assert "checked" not in probed.text.split('value="remove_item"', 1)[1].split(">", 1)[0]
+        assert API_KEY not in probed.text
+        assert memory_keyring.get_password(KEYRING_SERVICE, _username()) is None
+        saved = client.post(
+            "/connect",
+            data={"csrf_token": csrf, "step": "permissions", "tool": "lookup_item"},
+        )
         assert saved.status_code == 200
         assert STDIO_CONNECTED in saved.text
         assert API_KEY not in saved.text
@@ -161,6 +176,10 @@ def test_cache_miss_connect_csrf_and_store(memory_keyring: MemoryKeyring) -> Non
     assert not thread.is_alive()
     assert outcome["key"] == API_KEY
     assert memory_keyring.get_password(KEYRING_SERVICE, _username()) == API_KEY
+    stored_policy = memory_keyring.get_password(KEYRING_SERVICE, permissions_username(SERVICE))
+    assert stored_policy is not None
+    assert "lookup_item" in stored_policy
+    assert API_KEY not in stored_policy
     deadline = time.time() + 2
     while time.time() < deadline:
         try:
@@ -190,10 +209,9 @@ def test_reset_overwrites_stored_key(tmp_path: Path) -> None:
             "--timeout",
             "15",
             "--",
-            sys.executable,
-            "-c",
-            "import os,sys; sys.stdout.write(os.environ['DEMO_API_KEY']); raise SystemExit(0)",
+            *_fake_mcp_command(),
         ],
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=env,
@@ -203,13 +221,18 @@ def test_reset_overwrites_stored_key(tmp_path: Path) -> None:
     with httpx.Client(timeout=5) as client:
         page = client.get(url)
         csrf = page.cookies["apikey_oauth_csrf"]
-        saved = client.post(url, data={"csrf_token": csrf, "api_key": NEW_KEY})
+        probed = client.post(url, data={"csrf_token": csrf, "step": "key", "api_key": NEW_KEY})
+        assert probed.status_code == 200
+        assert NEW_KEY not in probed.text
+        assert API_KEY not in probed.text
+        saved = client.post(url, data={"csrf_token": csrf, "step": "permissions", "tool": "lookup_item"})
         assert saved.status_code == 200
-    stdout, stderr = process.communicate(timeout=10)
+    stdout, stderr = process.communicate(input=b"", timeout=15)
     assert process.returncode == 0
-    assert stdout == NEW_KEY.encode()
+    assert NEW_KEY.encode() not in stdout
     stored = json.loads(keyring_file.read_text(encoding="utf-8"))
     assert stored[f"{KEYRING_SERVICE}\0{_username()}"] == NEW_KEY
+    assert permissions_username(SERVICE) in "".join(stored)
     assert API_KEY not in stderr.decode()
     assert NEW_KEY not in stderr.decode()
 
@@ -268,6 +291,33 @@ def test_missing_keyring_backend_is_an_error(capsys: pytest.CaptureFixture[str])
     assert "keychain" in captured.err.lower() or "keyring" in captured.err.lower()
     assert "plaintext" in captured.err.lower()
     assert API_KEY not in captured.err
+
+
+def _fake_mcp_command() -> list[str]:
+    return [sys.executable, str(Path(__file__).with_name("fake_mcp_stdio.py"))]
+
+
+def _proxy_session(*, call_remove: bool) -> bytes:
+    frames = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "lookup_item", "arguments": {}}},
+    ]
+    if call_remove:
+        frames.append(
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "remove_item", "arguments": {}}}
+        )
+    return b"".join(json.dumps(frame).encode() + b"\n" for frame in frames)
 
 
 def _subprocess_env(keyring_file: Path) -> dict[str, str]:
@@ -402,10 +452,9 @@ def test_subprocess_cache_miss_serves_connect_form(tmp_path: Path) -> None:
             "--timeout",
             "15",
             "--",
-            sys.executable,
-            "-c",
-            "import os,sys; sys.stdout.write(os.environ['DEMO_API_KEY']); raise SystemExit(0)",
+            *_fake_mcp_command(),
         ],
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=env,
@@ -418,12 +467,93 @@ def test_subprocess_cache_miss_serves_connect_form(tmp_path: Path) -> None:
         csrf = page.cookies["apikey_oauth_csrf"]
         bad = client.post(url, data={"csrf_token": "nope", "api_key": API_KEY})
         assert bad.status_code == 400
-        saved = client.post(url, data={"csrf_token": csrf, "api_key": API_KEY})
+        probed = client.post(url, data={"csrf_token": csrf, "step": "key", "api_key": API_KEY})
+        assert probed.status_code == 200
+        assert "Choose tool permissions" in probed.text
+        assert API_KEY not in probed.text
+        saved = client.post(url, data={"csrf_token": csrf, "step": "permissions", "tool": "lookup_item"})
         assert saved.status_code == 200
         assert STDIO_CONNECTED in saved.text
-    stdout, stderr = process.communicate(timeout=10)
+    stdout, stderr = process.communicate(input=_proxy_session(call_remove=True), timeout=15)
     assert process.returncode == 0
-    assert stdout == API_KEY.encode()
+    text = stdout.decode()
+    assert "lookup_item" in text
+    assert "remove_item" not in text
+    assert "mystery_action" not in text
+    assert "called:lookup_item:" in text
+    assert "called:remove_item:" not in text
+    assert "not permitted" in text
+    assert API_KEY not in text
     stored = json.loads(keyring_file.read_text(encoding="utf-8"))
     assert stored[f"{KEYRING_SERVICE}\0{_username()}"] == API_KEY
     assert API_KEY not in stderr.decode()
+
+
+def test_probe_failure_is_redacted_and_can_be_retried(memory_keyring: MemoryKeyring) -> None:
+    port_box: dict[str, int] = {}
+    ready = threading.Event()
+    errors: list[BaseException] = []
+
+    def run_prompt() -> None:
+        try:
+            prompt_for_api_key(
+                service_name=SERVICE,
+                env_var=ENV_VAR,
+                command=[sys.executable, "-c", "raise SystemExit(3)"],
+                timeout=3,
+                open_browser=False,
+                on_listen=lambda port: port_box.update(port=port) or ready.set(),
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=run_prompt)
+    thread.start()
+    assert ready.wait(5)
+    base = f"http://127.0.0.1:{port_box['port']}"
+    with httpx.Client(base_url=base, timeout=5) as client:
+        page = client.get("/connect")
+        csrf = page.cookies["apikey_oauth_csrf"]
+        failed = client.post("/connect", data={"csrf_token": csrf, "step": "key", "api_key": API_KEY})
+        assert failed.status_code == 400
+        assert PROBE_FAILED in failed.text
+        assert API_KEY not in failed.text
+        assert memory_keyring.get_password(KEYRING_SERVICE, _username()) is None
+    thread.join(6)
+    assert errors
+    assert memory_keyring.get_password(KEYRING_SERVICE, _username()) is None
+
+
+def test_probe_and_proxy_round_trip() -> None:
+    command = _fake_mcp_command()
+    tools = probe_stdio_tools(command, {ENV_VAR: API_KEY}, timeout=5)
+    assert [tool.name for tool in tools] == ["lookup_item", "remove_item", "mystery_action"]
+    assert [tool.category for tool in tools] == ["read", "write", "write"]
+    try:
+        probe_stdio_tools([sys.executable, "-c", "raise SystemExit(2)"], {ENV_VAR: API_KEY}, timeout=3)
+    except StdioProbeError:
+        pass
+    else:
+        raise AssertionError("probe should fail when the child exits")
+    policy = ToolPermissionPolicy(
+        allow_read=True,
+        allow_write=False,
+        tools={"lookup_item": True, "remove_item": False, "mystery_action": False},
+        known=("lookup_item", "remove_item", "mystery_action"),
+    )
+    stdout = BytesIO()
+    code = run_permission_proxy(
+        command,
+        {ENV_VAR: API_KEY, "DEMO_TOKEN": "second-secret"},
+        policy,
+        client_stdin=BytesIO(_proxy_session(call_remove=True)),
+        client_stdout=stdout,
+    )
+    assert code == 0
+    text = stdout.getvalue().decode()
+    assert "called:lookup_item:key=" in text
+    assert f"key={len(API_KEY)}" in text
+    assert "called:remove_item:" not in text
+    assert "not permitted" in text
+    assert API_KEY not in text
+    assert "second-secret" not in text

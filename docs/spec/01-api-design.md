@@ -163,6 +163,18 @@ Resolution path:
 
 Tool authors call `get_api_key()`, pass the result to the upstream HTTP client, and return only the upstream response. The helper does not redact tool return values. Returning the key from a tool publishes it to the model transcript.
 
+`current_api_key()` is the same value. `current_tool_permissions()` returns the Read/Write policy saved at `/connect`, or `None` when the token was issued by the one-step form.
+
+## Tool permissions
+
+Optional on HTTP. Required for the stdio wrapper's first-run page.
+
+`attach_tool_permissions(server, provider)` (or a `list_tools` callable on `ApiKeyOAuthProvider`) turns `/connect` into two steps. Step 1 validates the API key and lists tools. The key stays in the pending transaction, encrypted, until Step 2. Step 2 is not allowed to put the key in HTML, a cookie, or the URL. Read tools start checked. Write tools start unchecked. Classification uses `readOnlyHint` and `destructiveHint` when those booleans are set, then a name heuristic. Unknown names are Write. The saved policy is copied onto the authorization code, the access token, and the refresh token, including across refresh rotation. A tool name that was not known at save time is denied.
+
+Without a tool source, HTTP `/connect` stays one POST and the token carries no policy, so enforcement allows every tool.
+
+The stdio wrapper probes the child with `initialize` and `tools/list`, shows the same page, and stores the policy in the OS keychain next to the API key. At runtime it proxies stdio JSON-RPC: `tools/list` is filtered and a disallowed `tools/call` is answered with an error and not forwarded. A key stored before a policy existed still inherits stdio until `--reset`. `key delete` removes the policy entry.
+
 ## Official `mcp` adapter
 
 `fastmcp_apikey_oauth.mcp.ApiKeyOAuthProvider` implements `OAuthAuthorizationServerProvider`. Methods the SDK defines (`src/mcp/server/auth/provider.py`):

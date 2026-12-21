@@ -124,6 +124,33 @@ async def search(query: str) -> str:
     ...
 ```
 
+### Tool permissions
+
+Pass a tool source, or call `attach_tool_permissions(mcp, provider)` after the server exists, and `/connect` becomes two steps. Step 1 still accepts the API key in the POST body and runs `validate_key`. The key stays in the pending server-side transaction. Step 2 lists the server's tools, grouped into Read and Write. Read tools start checked. Write tools start unchecked. Save stores that choice in the access token and the refresh token.
+
+```python
+from fastmcp_apikey_oauth.fastmcp import ApiKeyOAuthProvider, attach_tool_permissions
+
+provider = ApiKeyOAuthProvider(base_url="http://127.0.0.1:8000", validate_key=validate_key)
+mcp = FastMCP(name="catalog", auth=provider)
+
+@mcp.tool
+async def search(query: str) -> str:
+    """Look up records."""
+    ...
+
+@mcp.tool
+async def create_record(name: str) -> str:
+    """Create a record."""
+    ...
+
+attach_tool_permissions(mcp, provider)
+```
+
+The official SDK uses the same helper from `fastmcp_apikey_oauth.mcp`. Without a tool source, `/connect` stays the original one-step form.
+
+Classification uses MCP `annotations` first (`readOnlyHint: true` is Read; `readOnlyHint: false` or `destructiveHint: true` is Write). Otherwise the tool name is matched against read verbs such as `get`, `list`, `search`, and `lookup`. Any other name is Write. A tool added after Save is denied until the user connects again. `tools/list` omits denied tools. `tools/call` for a denied tool returns an error and does not run the tool. `current_tool_permissions()` reads the policy for the current request. A token issued by the one-step form has no policy, so every tool stays available.
+
 #### Official `mcp` SDK 2.x (`MCPServer`)
 
 `mcp` 2.3.0 renamed `FastMCP` to `MCPServer` ([migration guide](https://py.sdk.modelcontextprotocol.io/migration/)). Current resource-server guidance prefers an external authorization server ([authorization](https://py.sdk.modelcontextprotocol.io/run/authorization/)). The embedded `auth_server_provider=` argument is the hook this library uses, together with `auth=`. `mcp` 2.3.0 and 1.30 reject passing `token_verifier=` in the same constructor. The SDK calls `load_access_token` for bearer checks, which is what sets `get_api_key()`. Unauthenticated routes such as the key form go through `@mcp.custom_route`.
@@ -187,7 +214,9 @@ Run the server over Streamable HTTP. MCP authorization applies to HTTP transport
 
 Wraps any stdio MCP server directly inside `mcp.json` via `uvx fastmcp-apikey-oauth stdio ...` with zero API keys in `mcp.json`. Works for `npx`, `uvx`, `python -m`, Go, Rust, Docker, and any other stdio command.
 
-On the first run the wrapper opens an ephemeral `http://127.0.0.1:<port>/connect` browser prompt, stores the key encrypted in the OS keyring, shuts down the HTTP port, and injects the key only into the child process environment. Later runs reuse the keyring entry and skip the browser.
+On the first run the wrapper opens an ephemeral `http://127.0.0.1:<port>/connect` page. Step 1 submits the API key. The wrapper starts the child once, sends MCP `initialize` and `tools/list`, and shuts that probe down. Step 2 lists the discovered tools as Read and Write. Read starts checked and Write starts unchecked. Save stores the key and the permission policy in the OS keychain. The key is not placed in a hidden field, a cookie, or the URL. Later runs reuse both keychain entries and skip the browser.
+
+While the wrapped server is running, the wrapper proxies JSON-RPC on stdio. `tools/list` from the child is filtered to the saved tools. `tools/call` for anything else is rejected on stdout and is not forwarded. Wrapper logs stay on stderr. A key stored before tool permissions existed still launches the child directly, with no filter, until `--reset`.
 
 ```bash
 uvx fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
@@ -234,7 +263,7 @@ fastmcp-apikey-oauth key delete --env-var FIRECRAWL_API_KEY --service firecrawl
 fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY --reset -- npx -y firecrawl-mcp
 ```
 
-`key status` and `key delete` never print the key value. `--reset` ignores a stored key and prompts again. `--service NAME` pins the keyring slug. `--no-browser` prints the form URL on stderr for you to open by hand. Repeat `--env-var` when the child process needs more than one secret.
+`key status` and `key delete` never print the key value. `key status` also reports whether a tool permission policy is stored. `key delete` removes that policy along with the key. `--reset` ignores a stored key and prompts again, including the tool list. `--service NAME` pins the keyring slug. `--no-browser` prints the form URL on stderr for you to open by hand. Repeat `--env-var` when the child process needs more than one secret. The permission policy is stored in the keychain under `{service}:__tool_permissions__`.
 
 ### Suggest changes for an existing `mcp.json`
 

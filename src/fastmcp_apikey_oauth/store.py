@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 
 @dataclass
@@ -34,6 +34,8 @@ class PendingAuthorization:
     expires_at: datetime
     redirect_uri_provided_explicitly: bool = True
     csrf_token: str | None = None
+    pending_secret: str | None = None
+    discovered_tools: list[dict[str, str]] | None = None
 
 
 @dataclass
@@ -50,6 +52,7 @@ class AuthorizationCodeRecord:
     resource: str
     expires_at: datetime
     secret: str
+    tool_permissions: dict[str, Any] | None = None
 
 
 @dataclass
@@ -64,6 +67,7 @@ class RefreshTokenRecord:
     secret: str
     jti: str
     grant_id: str
+    tool_permissions: dict[str, Any] | None = None
 
 
 @dataclass
@@ -78,6 +82,7 @@ class AccessTokenRecord:
     secret: str
     jti: str
     grant_id: str
+    tool_permissions: dict[str, Any] | None = None
 
 
 class TokenStore(Protocol):

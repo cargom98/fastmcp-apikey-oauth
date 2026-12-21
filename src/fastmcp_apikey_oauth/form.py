@@ -1,10 +1,17 @@
-"""HTML for ``GET /connect`` and ``POST /connect``. No raw HTML slot, no scripts."""
+"""HTML for ``GET /connect`` and ``POST /connect``.
+
+Every interpolated value is HTML-escaped. There is no raw HTML slot. An optional
+nonce-scoped script toggles a whole Read or Write category; the form still
+submits without JavaScript because each tool has its own checkbox.
+"""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from html import escape
 
 from fastmcp_apikey_oauth.config import FormOptions
+from fastmcp_apikey_oauth.permissions import ToolInfo, ToolPermissionPolicy, default_policy
 from fastmcp_apikey_oauth.urls import is_loopback_host
 
 SIGN_IN_EXPIRED = "Sign-in expired. Start the connection again from your MCP client."
@@ -20,19 +27,30 @@ STDIO_KEYCHAIN_NOTICE = (
 )
 STDIO_CONNECTED = "Connected — you can close this tab"
 EMPTY_API_KEY = "Enter an API key."
+PROBE_FAILED = "The MCP server could not be started or did not list tools. Check the key and try again."
+TOOLS_UNAVAILABLE = "Could not list tools. Try again."
+PERMISSIONS_TITLE = "Choose tool permissions"
+PERMISSIONS_INSTRUCTIONS = (
+    "Read tools start enabled. Write tools start disabled. Change a category or an individual tool, then save."
+)
 
-_SECURITY_HEADERS = {
+_BASE_HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": "frame-ancestors 'none'",
     "X-Frame-Options": "DENY",
 }
 
 
-def security_headers() -> dict[str, str]:
+def security_headers(*, nonce: str | None = None) -> dict[str, str]:
     """Headers required on every ``/connect`` response."""
 
-    return dict(_SECURITY_HEADERS)
+    script = f"script-src 'nonce-{nonce}'" if nonce else "script-src 'none'"
+    headers = dict(_BASE_HEADERS)
+    headers["Content-Security-Policy"] = (
+        f"default-src 'none'; style-src 'unsafe-inline'; {script}; "
+        "img-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    )
+    return headers
 
 
 def message_page(text: str) -> str:
@@ -44,27 +62,37 @@ def message_page(text: str) -> str:
 def stdio_connect_page(
     *,
     service_name: str,
-    env_var: str,
+    env_var: str | Sequence[str],
     command: str,
     csrf_token: str,
     error: str | None = None,
 ) -> str:
-    """Password form for the stdio launcher. The key is a POST field."""
+    """Password form for the stdio launcher. Each key is a POST field."""
 
+    env_vars = [env_var] if isinstance(env_var, str) else list(env_var)
     error_html = f"<p class='error'>{escape(error)}</p>" if error else ""
+    fields = []
+    for index, name in enumerate(env_vars):
+        field_name = "api_key" if index == 0 else f"api_key__{name}"
+        fields.append(
+            "<label>"
+            f"{escape(name)}"
+            f'<input type="password" name="{escape(field_name, quote=True)}" autocomplete="off" required>'
+            "</label>"
+        )
+    env_label = ", ".join(env_vars)
     body = f"""
 {error_html}
 <h1>Connect an API key</h1>
 <p>{escape(STDIO_KEYCHAIN_NOTICE)}</p>
 <p>Service: {escape(service_name)}</p>
 <p>Command: {escape(command)}</p>
-<p>Environment variable: {escape(env_var)}</p>
+<p>Environment variable: {escape(env_label)}</p>
 <form method="post" action="/connect">
   <input type="hidden" name="csrf_token" value="{escape(csrf_token, quote=True)}">
-  <label>API key
-    <input type="password" name="api_key" autocomplete="off" required>
-  </label>
-  <button type="submit">Connect</button>
+  <input type="hidden" name="step" value="key">
+  {"".join(fields)}
+  <button type="submit">Test and continue</button>
 </form>
 """
     return _document("Connect an API key", body)
@@ -84,6 +112,7 @@ def connect_page(
     client_name: str | None,
     redirect_uri: str,
     error: str | None = None,
+    two_step: bool = False,
 ) -> str:
     """Password form. The key is a POST field. ``txn`` is not the key."""
 
@@ -95,6 +124,8 @@ def connect_page(
     warning = ""
     if is_loopback_host(host):
         warning = f"<p class='warning'>{escape(LOOPBACK_WARNING)}</p>"
+    submit = "Test and continue" if two_step else form.submit_label
+    step = '<input type="hidden" name="step" value="key">' if two_step else ""
     body = f"""
 {error_html}
 <h1>{escape(form.title)}</h1>
@@ -105,22 +136,135 @@ def connect_page(
 <form method="post" action="/connect">
   <input type="hidden" name="txn" value="{escape(txn_id, quote=True)}">
   <input type="hidden" name="csrf_token" value="{escape(csrf_token, quote=True)}">
+  {step}
   <label>{escape(form.key_label)}
     <input type="password" name="api_key" autocomplete="off" required>
   </label>
-  <button type="submit">{escape(form.submit_label)}</button>
+  <button type="submit">{escape(submit)}</button>
 </form>
 """
     return _document(form.title, body)
 
 
-def _document(title: str, body: str) -> str:
+def permissions_page(
+    *,
+    tools: Sequence[ToolInfo],
+    csrf_token: str,
+    nonce: str,
+    txn_id: str | None = None,
+    client_name: str | None = None,
+    redirect_uri: str | None = None,
+    policy: ToolPermissionPolicy | None = None,
+    error: str | None = None,
+    stdio: bool = False,
+) -> str:
+    """Step 2: Read and Write tool checkboxes. The API key is not in this HTML."""
+
+    chosen = policy if policy is not None else default_policy(tools)
+    error_html = f"<p class='error'>{escape(error)}</p>" if error else ""
+    meta = ""
+    if client_name:
+        meta += f"<p>Client: {escape(client_name)}</p>"
+    if redirect_uri:
+        from fastmcp_apikey_oauth.urls import redirect_host
+
+        meta += f"<p>Redirect host: {escape(redirect_host(redirect_uri))}</p>"
+    txn_field = ""
+    if txn_id is not None:
+        txn_field = f'<input type="hidden" name="txn" value="{escape(txn_id, quote=True)}">'
+    read_tools = [tool for tool in tools if tool.category == "read"]
+    write_tools = [tool for tool in tools if tool.category == "write"]
+    body = f"""
+{error_html}
+<h1>{escape(PERMISSIONS_TITLE)}</h1>
+<p>{escape(PERMISSIONS_INSTRUCTIONS)}</p>
+{meta}
+<form method="post" action="/connect" id="permissions-form">
+  <input type="hidden" name="csrf_token" value="{escape(csrf_token, quote=True)}">
+  <input type="hidden" name="step" value="permissions">
+  {txn_field}
+  {_category_section("read", "Read", read_tools, chosen)}
+  {_category_section("write", "Write", write_tools, chosen)}
+  <button type="submit">Save</button>
+</form>
+"""
+    _ = stdio
+    return _document(PERMISSIONS_TITLE, body, nonce=nonce)
+
+
+def _category_section(
+    category: str,
+    label: str,
+    tools: Sequence[ToolInfo],
+    policy: ToolPermissionPolicy,
+) -> str:
+    all_on = bool(tools) and all(policy.allows(tool.name) for tool in tools)
+    checked = " checked" if all_on else ""
+    rows = []
+    if not tools:
+        rows.append(f"<p>No {escape(label.lower())} tools were listed.</p>")
+    for tool in tools:
+        tool_checked = " checked" if policy.allows(tool.name) else ""
+        description = f" — {escape(tool.description)}" if tool.description else ""
+        rows.append(
+            "<label class='tool'>"
+            f'<input type="checkbox" name="tool" value="{escape(tool.name, quote=True)}"'
+            f' data-category="{escape(category, quote=True)}"{tool_checked}> '
+            f"<strong>{escape(tool.name)}</strong>{description}"
+            "</label>"
+        )
+    return (
+        f"<fieldset data-category='{escape(category, quote=True)}'>"
+        f"<legend>{escape(label)}</legend>"
+        f"<label class='category'><input type='checkbox' class='category-toggle' "
+        f"data-category='{escape(category, quote=True)}'{checked}> Enable all {escape(label.lower())} tools</label>"
+        f"{''.join(rows)}"
+        "</fieldset>"
+    )
+
+
+def _document(title: str, body: str, *, nonce: str | None = None) -> str:
+    style = (
+        "<style>"
+        "body{font-family:sans-serif;max-width:42rem;margin:2rem auto;padding:0 1rem;line-height:1.45}"
+        "label{display:block;margin:0.45rem 0}"
+        "fieldset{margin:1rem 0;padding:0.75rem 1rem}"
+        "button{margin-top:1rem;padding:0.4rem 0.9rem}"
+        ".error{color:#9a3412}"
+        ".warning{color:#9a3412}"
+        "</style>"
+    )
+    script = ""
+    if nonce:
+        script = (
+            f'<script nonce="{escape(nonce, quote=True)}">'
+            "(function(){"
+            "function boxes(cat){return document.querySelectorAll('input[name=tool][data-category=\"'+cat+'\"]');}"
+            "document.querySelectorAll('.category-toggle').forEach(function(toggle){"
+            "toggle.addEventListener('change',function(){"
+            "boxes(toggle.getAttribute('data-category')).forEach(function(box){box.checked=toggle.checked;});"
+            "});"
+            "});"
+            "document.querySelectorAll('input[name=tool]').forEach(function(box){"
+            "box.addEventListener('change',function(){"
+            "var cat=box.getAttribute('data-category');"
+            "var toggle=document.querySelector('.category-toggle[data-category=\"'+cat+'\"]');"
+            "if(!toggle)return;"
+            "var all=true;boxes(cat).forEach(function(item){if(!item.checked)all=false;});"
+            "toggle.checked=all;"
+            "});"
+            "});"
+            "})();"
+            "</script>"
+        )
     return (
         "<!DOCTYPE html>"
         '<html lang="en"><head><meta charset="utf-8">'
         f"<title>{escape(title)}</title>"
         '<meta name="referrer" content="no-referrer">'
+        f"{style}"
         "</head><body>"
         f"{body}"
+        f"{script}"
         "</body></html>"
     )

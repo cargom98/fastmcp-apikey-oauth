@@ -10,7 +10,7 @@ import hmac
 import inspect
 import secrets
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -20,7 +20,15 @@ from fastmcp_apikey_oauth.config import ApiKeyOAuthConfig
 from fastmcp_apikey_oauth.context import register_core
 from fastmcp_apikey_oauth.crypto import FernetSecretBox
 from fastmcp_apikey_oauth.errors import CoreError, InvalidApiKey
-from fastmcp_apikey_oauth.form import KEY_REJECTED, connect_page
+from fastmcp_apikey_oauth.form import KEY_REJECTED, TOOLS_UNAVAILABLE, connect_page, permissions_page
+from fastmcp_apikey_oauth.permissions import (
+    ToolPermissionPolicy,
+    enabled_names_from_form,
+    normalize_tools,
+    policy_from_selection,
+    tools_from_payload,
+    tools_to_payload,
+)
 from fastmcp_apikey_oauth.redact import install_redacting_filter, logger, register_secret
 from fastmcp_apikey_oauth.store import (
     AccessTokenRecord,
@@ -31,6 +39,8 @@ from fastmcp_apikey_oauth.store import (
     TokenStore,
 )
 from fastmcp_apikey_oauth.urls import redirect_is_allowed, resources_match, with_query
+
+ListTools = Callable[[], Awaitable[Sequence[object]] | Sequence[object]]
 
 _PAYLOAD_VERSION = 1
 _reuse_warned = False
@@ -45,6 +55,7 @@ class ResolvedCredential:
     resource: str
     scopes: tuple[str, ...]
     expires_at: int
+    tool_permissions: ToolPermissionPolicy | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +98,7 @@ class _Grace:
 class RenderedConnect:
     html: str
     csrf_token: str
+    nonce: str | None = None
 
 
 @dataclass(frozen=True)
@@ -97,14 +109,16 @@ class SubmitResult:
     redirect_url: str | None = None
     csrf_token: str | None = None
     retry_after: int | None = None
+    nonce: str | None = None
 
 
 class OAuthCore:
     """Codes, CSRF, PKCE material, and token wrapping."""
 
-    def __init__(self, config: ApiKeyOAuthConfig) -> None:
+    def __init__(self, config: ApiKeyOAuthConfig, *, list_tools: ListTools | None = None) -> None:
         install_redacting_filter()
         self.config = config
+        self.list_tools = list_tools
         for key in config.fernet_keys:
             register_secret(key)
         self.box = FernetSecretBox(config.fernet_keys)
@@ -117,6 +131,15 @@ class OAuthCore:
         register_core(self)
         if config.refresh_token_rotation == "reuse":
             _warn_reuse_once()
+
+    @property
+    def tool_discovery_enabled(self) -> bool:
+        return self.list_tools is not None
+
+    def set_list_tools(self, list_tools: ListTools | None) -> None:
+        """Enable two-step ``/connect`` by providing a tool listing callable."""
+
+        self.list_tools = list_tools
 
     async def begin_authorization(
         self,
@@ -169,12 +192,24 @@ class OAuthCore:
             pending.csrf_token = secrets.token_urlsafe(32)
             await self.store.update_transaction(pending)
         assert pending.csrf_token is not None
+        if pending.pending_secret:
+            nonce = secrets.token_urlsafe(16)
+            html = permissions_page(
+                tools=tools_from_payload(pending.discovered_tools),
+                csrf_token=pending.csrf_token,
+                nonce=nonce,
+                txn_id=pending.txn_id,
+                client_name=pending.client_name,
+                redirect_uri=pending.redirect_uri,
+            )
+            return RenderedConnect(html=html, csrf_token=pending.csrf_token, nonce=nonce)
         html = connect_page(
             form=self.config.form,
             txn_id=pending.txn_id,
             csrf_token=pending.csrf_token,
             client_name=pending.client_name,
             redirect_uri=pending.redirect_uri,
+            two_step=self.tool_discovery_enabled,
         )
         return RenderedConnect(html=html, csrf_token=pending.csrf_token)
 
@@ -211,32 +246,42 @@ class OAuthCore:
             logger.info("API key rejected")
             self._record_failure(client_ip)
             return await self._reject_key(pending)
-        popped = await self.store.pop_transaction(pending.txn_id)
-        if popped is None:
+        if self.tool_discovery_enabled:
+            return await self._begin_permissions(pending, api_key)
+        return await self._issue_code(pending, api_key, permissions=None)
+
+    async def submit_permissions(
+        self,
+        *,
+        txn_id: str | None,
+        enabled_tools: Sequence[str] | None,
+        form_csrf: str | None,
+        cookie_csrf: str | None,
+        client_ip: str,
+        api_key_in_query: bool,
+    ) -> SubmitResult:
+        """Accept the Step 2 permission choices and issue the authorization code."""
+
+        if api_key_in_query:
+            logger.info("rejected API key submitted in the query string")
             return SubmitResult(kind="message", status_code=400, html=None)
-        code = secrets.token_urlsafe(32)
-        record = AuthorizationCodeRecord(
-            code=code,
-            client_id=pending.client_id,
-            redirect_uri=pending.redirect_uri,
-            redirect_uri_provided_explicitly=popped.redirect_uri_provided_explicitly,
-            scopes=list(pending.scopes),
-            code_challenge=pending.code_challenge,
-            code_challenge_method="S256",
-            resource=pending.resource,
-            expires_at=self._after(self.config.auth_code_ttl.total_seconds()),
-            secret=self.box.encrypt(api_key.encode("utf-8")),
-        )
-        await self.store.put_authorization_code(record)
-        params: list[tuple[str, str]] = [("code", code)]
-        if pending.state is not None:
-            params.append(("state", pending.state))
-        params.append(("iss", self.config.base_url))
-        return SubmitResult(
-            kind="redirect",
-            status_code=302,
-            redirect_url=with_query(pending.redirect_uri, params),
-        )
+        pending = await self._pending_or_none(txn_id)
+        if pending is None or not _csrf_matches(pending.csrf_token, form_csrf, cookie_csrf):
+            logger.info("rejected connect permission submission")
+            return SubmitResult(kind="message", status_code=400, html=None)
+        retry = self._retry_after(client_ip)
+        if retry is not None:
+            logger.info("connect form rate limit reached")
+            return SubmitResult(kind="message", status_code=429, retry_after=retry)
+        if not pending.pending_secret:
+            return SubmitResult(kind="message", status_code=400, html=None)
+        api_key = self._decrypt_secret(pending.pending_secret)
+        if api_key is None:
+            return SubmitResult(kind="message", status_code=400, html=None)
+        tools = tools_from_payload(pending.discovered_tools)
+        selected = enabled_names_from_form(list(enabled_tools or ()), tools)
+        policy = policy_from_selection(tools, selected)
+        return await self._issue_code(pending, api_key, permissions=policy)
 
     async def peek_authorization_code(self, code: str, client_id: str) -> AuthorizationCodeRecord | None:
         record = await self.store.peek_authorization_code(code)
@@ -271,6 +316,7 @@ class OAuthCore:
                 resource=record.resource,
                 scopes=tuple(record.scopes),
                 existing_refresh=None,
+                permissions=ToolPermissionPolicy.from_dict(record.tool_permissions),
             )
 
     async def peek_refresh(self, token: str, client_id: str) -> RefreshView | None:
@@ -378,6 +424,7 @@ class OAuthCore:
             resource=record.resource,
             scopes=tuple(record.scopes),
             expires_at=int(record.expires_at.timestamp()),
+            tool_permissions=ToolPermissionPolicy.from_dict(record.tool_permissions),
         )
 
     async def revoke(self, token: str) -> None:
@@ -426,6 +473,7 @@ class OAuthCore:
             resource=record.resource,
             scopes=tuple(scopes),
             existing_refresh=refresh_token if reuse else None,
+            permissions=ToolPermissionPolicy.from_dict(record.tool_permissions),
         )
         if not reuse:
             self._grace[digest] = _Grace(
@@ -465,6 +513,7 @@ class OAuthCore:
             resource=str(payload["resource"]),
             scopes=tuple(scopes),
             existing_refresh=refresh_token if reuse else None,
+            permissions=_policy_from_payload(payload),
         )
         if not reuse:
             await self.store.deny_jti(str(payload["jti"]), self._dt(float(payload["exp"])))
@@ -486,6 +535,7 @@ class OAuthCore:
         resource: str,
         scopes: tuple[str, ...],
         existing_refresh: str | None,
+        permissions: ToolPermissionPolicy | None = None,
     ) -> IssuedTokens:
         register_secret(api_key)
         now = self.clock()
@@ -494,6 +544,7 @@ class OAuthCore:
         scope = " ".join(scopes) if scopes else None
         grant_id = secrets.token_hex(16)
         secret = self.box.encrypt(api_key.encode("utf-8"))
+        stored_permissions = None if permissions is None else permissions.to_dict()
         if self.config.option_a:
             access_token = secrets.token_urlsafe(32)
             refresh_token = existing_refresh or secrets.token_urlsafe(32)
@@ -508,6 +559,7 @@ class OAuthCore:
                     secret=secret,
                     jti=access_jti,
                     grant_id=grant_id,
+                    tool_permissions=stored_permissions,
                 )
             )
             if existing_refresh is None:
@@ -521,6 +573,7 @@ class OAuthCore:
                         secret=secret,
                         jti=secrets.token_hex(16),
                         grant_id=grant_id,
+                        tool_permissions=stored_permissions,
                     )
                 )
         else:
@@ -532,6 +585,7 @@ class OAuthCore:
                 scope=scope or "",
                 exp=access_expires_at,
                 iat=int(now),
+                permissions=permissions,
             )
             if existing_refresh is None:
                 refresh_token = self._wrap(
@@ -542,6 +596,7 @@ class OAuthCore:
                     scope=scope or "",
                     exp=refresh_expires_at,
                     iat=int(now),
+                    permissions=permissions,
                 )
             else:
                 refresh_token = existing_refresh
@@ -576,6 +631,7 @@ class OAuthCore:
             resource=record.resource,
             scopes=tuple(record.scopes),
             expires_at=int(record.expires_at.timestamp()),
+            tool_permissions=ToolPermissionPolicy.from_dict(record.tool_permissions),
         )
 
     async def _resolve_option_b(self, token: str) -> ResolvedCredential | None:
@@ -596,20 +652,22 @@ class OAuthCore:
         scope: str,
         exp: int,
         iat: int,
+        permissions: ToolPermissionPolicy | None = None,
     ) -> str:
-        return self.box.encrypt_json(
-            {
-                "v": _PAYLOAD_VERSION,
-                "kind": kind,
-                "api_key": api_key,
-                "client_id": client_id,
-                "resource": resource,
-                "scope": scope,
-                "iat": iat,
-                "exp": exp,
-                "jti": secrets.token_hex(16),
-            }
-        )
+        payload: dict[str, Any] = {
+            "v": _PAYLOAD_VERSION,
+            "kind": kind,
+            "api_key": api_key,
+            "client_id": client_id,
+            "resource": resource,
+            "scope": scope,
+            "iat": iat,
+            "exp": exp,
+            "jti": secrets.token_hex(16),
+        }
+        if permissions is not None:
+            payload["tool_permissions"] = permissions.to_dict()
+        return self.box.encrypt_json(payload)
 
     def _decrypt_token(
         self,
@@ -681,8 +739,78 @@ class OAuthCore:
             client_name=pending.client_name,
             redirect_uri=pending.redirect_uri,
             error=KEY_REJECTED,
+            two_step=self.tool_discovery_enabled,
         )
         return SubmitResult(kind="form", status_code=401, html=html, csrf_token=pending.csrf_token)
+
+    async def _begin_permissions(self, pending: PendingAuthorization, api_key: str) -> SubmitResult:
+        try:
+            discovered = await _invoke_list_tools(self.list_tools)
+        except Exception:
+            logger.info("tool listing failed")
+            if pending.csrf_token is None:
+                pending.csrf_token = secrets.token_urlsafe(32)
+            html = connect_page(
+                form=self.config.form,
+                txn_id=pending.txn_id,
+                csrf_token=pending.csrf_token or "",
+                client_name=pending.client_name,
+                redirect_uri=pending.redirect_uri,
+                error=TOOLS_UNAVAILABLE,
+                two_step=True,
+            )
+            return SubmitResult(kind="form", status_code=502, html=html, csrf_token=pending.csrf_token)
+        tools = normalize_tools(discovered)
+        pending.pending_secret = self.box.encrypt(api_key.encode("utf-8"))
+        pending.discovered_tools = tools_to_payload(tools)
+        if pending.csrf_token is None:
+            pending.csrf_token = secrets.token_urlsafe(32)
+        await self.store.update_transaction(pending)
+        nonce = secrets.token_urlsafe(16)
+        html = permissions_page(
+            tools=tools,
+            csrf_token=pending.csrf_token,
+            nonce=nonce,
+            txn_id=pending.txn_id,
+            client_name=pending.client_name,
+            redirect_uri=pending.redirect_uri,
+        )
+        return SubmitResult(kind="form", status_code=200, html=html, csrf_token=pending.csrf_token, nonce=nonce)
+
+    async def _issue_code(
+        self,
+        pending: PendingAuthorization,
+        api_key: str,
+        *,
+        permissions: ToolPermissionPolicy | None,
+    ) -> SubmitResult:
+        popped = await self.store.pop_transaction(pending.txn_id)
+        if popped is None:
+            return SubmitResult(kind="message", status_code=400, html=None)
+        code = secrets.token_urlsafe(32)
+        record = AuthorizationCodeRecord(
+            code=code,
+            client_id=pending.client_id,
+            redirect_uri=pending.redirect_uri,
+            redirect_uri_provided_explicitly=popped.redirect_uri_provided_explicitly,
+            scopes=list(pending.scopes),
+            code_challenge=pending.code_challenge,
+            code_challenge_method="S256",
+            resource=pending.resource,
+            expires_at=self._after(self.config.auth_code_ttl.total_seconds()),
+            secret=self.box.encrypt(api_key.encode("utf-8")),
+            tool_permissions=None if permissions is None else permissions.to_dict(),
+        )
+        await self.store.put_authorization_code(record)
+        params: list[tuple[str, str]] = [("code", code)]
+        if pending.state is not None:
+            params.append(("state", pending.state))
+        params.append(("iss", self.config.base_url))
+        return SubmitResult(
+            kind="redirect",
+            status_code=302,
+            redirect_url=with_query(pending.redirect_uri, params),
+        )
 
     def _retry_after(self, client_ip: str) -> int | None:
         now = self.clock()
@@ -741,7 +869,15 @@ def _credential_from_payload(payload: dict[str, Any]) -> ResolvedCredential:
         resource=str(payload["resource"]),
         scopes=scopes,
         expires_at=int(payload["exp"]),
+        tool_permissions=_policy_from_payload(payload),
     )
+
+
+def _policy_from_payload(payload: dict[str, Any]) -> ToolPermissionPolicy | None:
+    raw = payload.get("tool_permissions")
+    if isinstance(raw, dict):
+        return ToolPermissionPolicy.from_dict(raw)
+    return None
 
 
 def _csrf_matches(expected: str | None, form_value: str | None, cookie_value: str | None) -> bool:
@@ -773,6 +909,17 @@ def _call_sync(validate_key: object, api_key: str) -> None:
     if not callable(validate_key):
         raise InvalidApiKey()
     validate_key(api_key)
+
+
+async def _invoke_list_tools(list_tools: ListTools | None) -> Sequence[object]:
+    if list_tools is None:
+        return []
+    result = list_tools()
+    if inspect.isawaitable(result):
+        result = await result
+    if result is None:
+        return []
+    return list(result)
 
 
 def _warn_reuse_once() -> None:

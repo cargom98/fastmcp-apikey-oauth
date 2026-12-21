@@ -74,6 +74,33 @@ def delete_api_key(service_name: str, env_var: str) -> bool:
     return _delete_password(credential_username(service_name, env_var), unavailable=_UNAVAILABLE)
 
 
+PERMISSIONS_USERNAME_SUFFIX = "__tool_permissions__"
+
+
+def permissions_username(service_name: str) -> str:
+    """Keychain username for one stdio service's saved tool permission policy."""
+
+    return f"{service_name}:{PERMISSIONS_USERNAME_SUFFIX}"
+
+
+def get_tool_permissions(service_name: str) -> str | None:
+    """Return the stored permission-policy JSON, or ``None`` when none is stored."""
+
+    return _get_password(permissions_username(service_name), unavailable=_UNAVAILABLE)
+
+
+def set_tool_permissions(service_name: str, policy_json: str) -> None:
+    """Store the permission-policy JSON in the OS keychain."""
+
+    _set_password(permissions_username(service_name), policy_json, unavailable=_UNAVAILABLE)
+
+
+def delete_tool_permissions(service_name: str) -> bool:
+    """Delete the stored permission policy. Return ``True`` when an entry was removed."""
+
+    return _delete_password(permissions_username(service_name), unavailable=_UNAVAILABLE)
+
+
 def get_wrapping_key(issuer: str, *, keyring_id: str | None = None) -> str | None:
     """Return the stored Fernet wrapping key, or ``None`` when none is stored."""
 

@@ -1,0 +1,90 @@
+"""Tiny newline-delimited MCP server for stdio wrapper tests.
+
+It never prints the API key. A ``tools/call`` result reports only the length of
+``DEMO_API_KEY`` so tests can prove the variable was injected.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+TOOLS = [
+    {
+        "name": "lookup_item",
+        "description": "Look up one item.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "remove_item",
+        "description": "Remove one item.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {"readOnlyHint": False, "destructiveHint": True},
+    },
+    {
+        "name": "mystery_action",
+        "description": "Ambiguous action.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+]
+
+
+def main() -> None:
+    for raw in sys.stdin:
+        if not raw.strip():
+            continue
+        try:
+            message = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(message, dict):
+            continue
+        method = message.get("method")
+        msg_id = message.get("id")
+        if method == "initialize" and msg_id is not None:
+            _send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "fake", "version": "0"},
+                    },
+                }
+            )
+        elif method == "tools/list" and msg_id is not None:
+            _send({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}})
+        elif method == "tools/call" and msg_id is not None:
+            params = message.get("params")
+            name = params.get("name") if isinstance(params, dict) else ""
+            length = len(os.environ.get("DEMO_API_KEY", ""))
+            second = len(os.environ.get("DEMO_TOKEN", ""))
+            _send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": f"called:{name}:key={length}:token={second}",
+                            }
+                        ]
+                    },
+                }
+            )
+        elif method == "notifications/initialized":
+            continue
+        elif msg_id is not None:
+            _send({"jsonrpc": "2.0", "id": msg_id, "result": {}})
+
+
+def _send(payload: dict[str, object]) -> None:
+    sys.stdout.write(json.dumps(payload) + "\n")
+    sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()
