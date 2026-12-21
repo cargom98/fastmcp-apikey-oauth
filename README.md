@@ -234,7 +234,25 @@ fastmcp-apikey-oauth key delete --env-var FIRECRAWL_API_KEY --service firecrawl
 fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY --reset -- npx -y firecrawl-mcp
 ```
 
-`key status` and `key delete` never print the key value. `--reset` ignores a stored key and prompts again. `--service NAME` pins the keyring slug. `--no-browser` prints the form URL on stderr for you to open by hand.
+`key status` and `key delete` never print the key value. `--reset` ignores a stored key and prompts again. `--service NAME` pins the keyring slug. `--no-browser` prints the form URL on stderr for you to open by hand. Repeat `--env-var` when the child process needs more than one secret.
+
+### Suggest changes for an existing `mcp.json`
+
+`fastmcp-apikey-oauth suggest` reads a client config and prints the edits that take plaintext API keys out of `env` and `headers`. It does not modify the file.
+
+```bash
+fastmcp-apikey-oauth suggest path/to/mcp.json
+fastmcp-apikey-oauth suggest path/to/mcp.json --json
+fastmcp-apikey-oauth suggest path/to/mcp.json --check
+```
+
+The command accepts top-level `mcpServers` (Cursor, Kiro, Claude Code, Windsurf, native Copilot) and `servers` (VS Code / Copilot `.mcp.json`). HTTP entries may use `url` or `serverUrl`.
+
+- Stdio servers with secret-like `env` names (`API_KEY`, `TOKEN`, `SECRET`, `PASSWORD`, and similar) are rewritten to `uvx fastmcp-apikey-oauth stdio --env-var VAR --service SERVER -- <original command>`. Non-secret env vars stay. `${env:...}`, `$VAR`, and empty values are ignored.
+- A server that already launches `fastmcp-apikey-oauth stdio` is reported as already clean when no leftover secret env vars remain.
+- HTTP servers with credential headers (`Authorization`, `X-API-Key`, `*-Token`, `*-Key`) are rewritten to the URL only. Protect a Python HTTP MCP server you control with `ApiKeyOAuthProvider`.
+- `--json` prints the suggested config. `--check` exits 1 when plaintext secrets are found.
+- Secret values are never printed. Diffs redact them as `<redacted>`.
 
 ### `mcp.json` examples
 

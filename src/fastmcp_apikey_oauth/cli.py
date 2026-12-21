@@ -1,11 +1,12 @@
 """``fastmcp-apikey-oauth`` command line.
 
-``stdio`` never writes to stdout. ``key status`` and ``key delete`` may.
+``stdio`` never writes to stdout. ``key status``, ``key delete``, and ``suggest`` may.
 """
 
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 
 from fastmcp_apikey_oauth.keychain import KeychainUnavailable, delete_api_key, get_api_key
@@ -17,6 +18,7 @@ from fastmcp_apikey_oauth.stdio import (
     strip_remainder,
     validate_env_var,
 )
+from fastmcp_apikey_oauth.suggest import SuggestError, analyze_mcp_file, format_human, format_json
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -27,7 +29,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "stdio":
             return launch_stdio(
-                env_var=args.env_var,
+                env_var=args.env_vars,
                 command=args.wrapped,
                 service=args.service,
                 reset=args.reset,
@@ -36,10 +38,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         if args.command == "key":
             return _run_key(args)
+        if args.command == "suggest":
+            return _run_suggest(args)
     except KeychainUnavailable as exc:
         eprint(str(exc))
         return 1
     except StdioLaunchError as exc:
+        eprint(str(exc))
+        return 1
+    except SuggestError as exc:
         eprint(str(exc))
         return 1
     parser.error("unknown command")
@@ -57,7 +64,13 @@ def _parser() -> argparse.ArgumentParser:
         "stdio",
         help="Run a stdio MCP server with the API key injected from the OS keychain.",
     )
-    stdio.add_argument("--env-var", required=True, help="Environment variable the child process reads.")
+    stdio.add_argument(
+        "--env-var",
+        required=True,
+        action="append",
+        dest="env_vars",
+        help="Environment variable the child process reads. Repeat for more than one secret.",
+    )
     stdio.add_argument("--service", help="Keychain service slug. Defaults to a slug of the wrapped command.")
     stdio.add_argument("--reset", action="store_true", help="Ignore a stored key and prompt again.")
     stdio.add_argument("--timeout", type=float, default=300.0, help="Seconds to wait for the browser form.")
@@ -74,6 +87,22 @@ def _parser() -> argparse.ArgumentParser:
         item.add_argument("--env-var", required=True)
         item.add_argument("--service")
         item.add_argument("wrapped", nargs=argparse.REMAINDER)
+
+    suggest = sub.add_parser(
+        "suggest",
+        help="Inspect mcp.json and suggest removing plaintext API keys. Does not modify the file.",
+    )
+    suggest.add_argument("path", help="Path to mcp.json, mcp_config.json, or another MCP client config.")
+    suggest.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the suggested mcp.json to stdout. Secret values are omitted.",
+    )
+    suggest.add_argument(
+        "--check",
+        action="store_true",
+        help="Exit 1 when plaintext API keys are found. Still does not modify the file.",
+    )
     return parser
 
 
@@ -95,6 +124,15 @@ def _run_key(args: argparse.Namespace) -> int:
             print(f"No API key stored for {service_name} ({env_var}).")
         return 0
     raise StdioLaunchError("unknown key command")
+
+
+def _run_suggest(args: argparse.Namespace) -> int:
+    report = analyze_mcp_file(args.path)
+    output = format_json(report) if args.json else format_human(report)
+    sys.stdout.write(output)
+    if args.check and report.has_plaintext_secrets:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

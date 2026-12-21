@@ -302,6 +302,56 @@ def _wait_for_connect_url(process: subprocess.Popen[bytes]) -> str:
     raise AssertionError("stdio launcher did not print the ephemeral /connect URL")
 
 
+def test_subprocess_injects_repeated_env_vars(tmp_path: Path) -> None:
+    keyring_file = tmp_path / "keyring.json"
+    second_var = "DEMO_TOKEN"
+    second_key = "sk-stdio-SECOND-UNIQUE-TOKEN-9aa1"
+    keyring_file.write_text(
+        json.dumps(
+            {
+                f"{KEYRING_SERVICE}\0{_username()}": API_KEY,
+                f"{KEYRING_SERVICE}\0{_username(env_var=second_var)}": second_key,
+            }
+        ),
+        encoding="utf-8",
+    )
+    child = [
+        sys.executable,
+        "-c",
+        (
+            "import os,sys;"
+            f"sys.stdout.write(os.environ[{ENV_VAR!r}] + '|' + os.environ[{second_var!r}]);"
+            "raise SystemExit(0)"
+        ),
+    ]
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "fastmcp_apikey_oauth.cli",
+            "stdio",
+            "--env-var",
+            ENV_VAR,
+            "--env-var",
+            second_var,
+            "--service",
+            SERVICE,
+            "--no-browser",
+            "--",
+            *child,
+        ],
+        check=False,
+        capture_output=True,
+        env=_subprocess_env(keyring_file),
+        cwd=Path.cwd(),
+    )
+    assert completed.returncode == 0
+    assert completed.stdout == f"{API_KEY}|{second_key}".encode()
+    stderr = completed.stderr.decode()
+    assert API_KEY not in stderr
+    assert second_key not in stderr
+
+
 def test_subprocess_injects_env_and_keeps_stdout_clean(tmp_path: Path) -> None:
     keyring_file = tmp_path / "keyring.json"
     _seed_file_keyring(keyring_file, API_KEY)

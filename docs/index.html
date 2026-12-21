@@ -490,14 +490,17 @@ mount_key_form(mcp, provider)</pre></div>
 
     <section id="cli">
       <h2>CLI reference</h2>
-      <div class="code"><button class="copy" type="button">Copy</button><pre>fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY [--service NAME] [--reset] [--timeout 300] [--no-browser] -- npx -y firecrawl-mcp
+      <div class="code"><button class="copy" type="button">Copy</button><pre>fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY [--env-var OTHER_TOKEN] [--service NAME] [--reset] [--timeout 300] [--no-browser] -- npx -y firecrawl-mcp
 fastmcp-apikey-oauth key status --env-var FIRECRAWL_API_KEY [--service NAME]
-fastmcp-apikey-oauth key delete --env-var FIRECRAWL_API_KEY [--service NAME]</pre></div>
+fastmcp-apikey-oauth key delete --env-var FIRECRAWL_API_KEY [--service NAME]
+fastmcp-apikey-oauth suggest path/to/mcp.json [--json] [--check]</pre></div>
       <ul>
         <li><code>stdio</code> never writes wrapper output to stdout.</li>
+        <li>Repeat <code>--env-var</code> when the child process needs more than one secret.</li>
         <li><code>--reset</code> ignores a stored key and prompts again.</li>
         <li><code>--no-browser</code> prints the form URL on stderr.</li>
         <li><code>key status</code> and <code>key delete</code> never print the key value.</li>
+        <li><code>suggest</code> inspects <code>mcpServers</code> or <code>servers</code> configs and prints a read-only rewrite that removes plaintext API keys from <code>env</code> and <code>headers</code>. It never prints secret values. <code>--json</code> prints the suggested config. <code>--check</code> exits 1 when plaintext secrets are found.</li>
       </ul>
       <p>More detail: <a href="architecture.md">Architecture</a>, <a href="spec/02-token-storage.md">Token storage</a>, <a href="spec/03-security-model.md">Security model</a>.</p>
     </section>
