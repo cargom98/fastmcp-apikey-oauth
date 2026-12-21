@@ -524,6 +524,363 @@ def test_probe_failure_is_redacted_and_can_be_retried(memory_keyring: MemoryKeyr
     assert memory_keyring.get_password(KEYRING_SERVICE, _username()) is None
 
 
+def test_key_status_and_delete_accept_repeated_env_vars(
+    memory_keyring: MemoryKeyring,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    second = "DEMO_TOKEN"
+    second_key = "sk-stdio-SECOND-UNIQUE-TOKEN-9aa1"
+    policy = ToolPermissionPolicy(
+        allow_read=True,
+        allow_write=False,
+        tools={"lookup_item": True, "remove_item": False, "mystery_action": False},
+        known=("lookup_item", "remove_item", "mystery_action"),
+    )
+    _store(memory_keyring)
+    memory_keyring.set_password(KEYRING_SERVICE, _username(env_var=second), second_key)
+    memory_keyring.set_password(KEYRING_SERVICE, permissions_username(SERVICE), policy.to_json())
+    code = main(
+        ["key", "status", "--env-var", ENV_VAR, "--env-var", second, "--service", SERVICE],
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    assert f"API key stored for {SERVICE} ({ENV_VAR})." in captured.out
+    assert f"API key stored for {SERVICE} ({second})." in captured.out
+    assert "1 of 3 tools allowed (lookup_item)" in captured.out
+    assert API_KEY not in captured.out
+    assert second_key not in captured.out
+    deleted = main(
+        ["key", "delete", "--env-var", ENV_VAR, "--env-var", second, "--service", SERVICE],
+    )
+    captured = capsys.readouterr()
+    assert deleted == 0
+    assert memory_keyring.get_password(KEYRING_SERVICE, _username()) is None
+    assert memory_keyring.get_password(KEYRING_SERVICE, _username(env_var=second)) is None
+    assert memory_keyring.get_password(KEYRING_SERVICE, permissions_username(SERVICE)) is None
+    assert "Deleted tool permission policy" in captured.out
+    assert API_KEY not in captured.out
+
+
+def test_prompt_update_keeps_the_key_and_prechecks_saved_permissions(memory_keyring: MemoryKeyring) -> None:
+    _store(memory_keyring)
+    _store_policy(memory_keyring, lookup=False, remove=True)
+    saved = _run_update_form(
+        memory_keyring,
+        step_key={"csrf_token": None, "keep_api_key": "yes", "api_key": ""},
+        enabled=["remove_item"],
+        allow_keep=True,
+    )
+    assert saved["kept"] == API_KEY
+    policy = ToolPermissionPolicy.from_json(memory_keyring.get_password(KEYRING_SERVICE, permissions_username(SERVICE)))
+    assert policy is not None
+    assert not policy.allows("lookup_item")
+    assert policy.allows("remove_item")
+    assert API_KEY not in saved["pages"]
+    assert "Keep stored API key" in saved["pages"]
+    assert _input_checked(saved["permissions_html"], "remove_item")
+    assert not _input_checked(saved["permissions_html"], "lookup_item")
+
+
+def test_prompt_update_replaces_the_key_and_permissions(memory_keyring: MemoryKeyring) -> None:
+    _store(memory_keyring)
+    _store_policy(memory_keyring, lookup=True, remove=False)
+    saved = _run_update_form(
+        memory_keyring,
+        step_key={"keep_api_key": "yes", "api_key": NEW_KEY},
+        enabled=["lookup_item", "remove_item"],
+        allow_keep=True,
+    )
+    assert memory_keyring.get_password(KEYRING_SERVICE, _username()) == NEW_KEY
+    policy = ToolPermissionPolicy.from_json(memory_keyring.get_password(KEYRING_SERVICE, permissions_username(SERVICE)))
+    assert policy is not None
+    assert policy.allows("lookup_item")
+    assert policy.allows("remove_item")
+    assert NEW_KEY not in saved["pages"]
+    assert API_KEY not in saved["pages"]
+
+
+def test_permissions_only_skips_the_key_form(memory_keyring: MemoryKeyring) -> None:
+    _store(memory_keyring)
+    _store_policy(memory_keyring, lookup=True, remove=False)
+    saved = _run_update_form(
+        memory_keyring,
+        step_key=None,
+        enabled=["lookup_item", "mystery_action"],
+        allow_keep=False,
+        permissions_only=True,
+    )
+    assert 'type="password"' not in saved["first_html"]
+    assert "Choose tool permissions" in saved["first_html"]
+    assert _input_checked(saved["first_html"], "lookup_item")
+    assert not _input_checked(saved["first_html"], "remove_item")
+    assert memory_keyring.get_password(KEYRING_SERVICE, _username()) == API_KEY
+    policy = ToolPermissionPolicy.from_json(memory_keyring.get_password(KEYRING_SERVICE, permissions_username(SERVICE)))
+    assert policy is not None
+    assert policy.allows("mystery_action")
+    assert not policy.allows("remove_item")
+
+
+def test_permissions_only_errors_when_the_key_is_missing(
+    memory_keyring: MemoryKeyring,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = main(
+        [
+            "key",
+            "update",
+            "--permissions-only",
+            "--env-var",
+            ENV_VAR,
+            "--service",
+            SERVICE,
+            "--no-browser",
+            "--",
+            *_fake_mcp_command(),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    assert "No API key stored" in captured.err
+    assert memory_keyring.get_password(KEYRING_SERVICE, _username()) is None
+
+
+def test_update_probe_failure_keeps_the_stored_key(memory_keyring: MemoryKeyring) -> None:
+    _store(memory_keyring)
+    _store_policy(memory_keyring, lookup=True, remove=False)
+    stderr_lines: list[str] = []
+
+    class _Stderr:
+        def write(self, text: str) -> int:
+            stderr_lines.append(text)
+            return len(text)
+
+        def flush(self) -> None:
+            return None
+
+    port_box: dict[str, int] = {}
+    ready = threading.Event()
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            from fastmcp_apikey_oauth.stdio import prompt_for_stdio_connect
+
+            prompt_for_stdio_connect(
+                service_name=SERVICE,
+                env_var=ENV_VAR,
+                command=[
+                    sys.executable,
+                    "-c",
+                    "import os,sys; sys.stderr.write(os.environ.get('DEMO_API_KEY','')); raise SystemExit(3)",
+                ],
+                timeout=3,
+                open_browser=False,
+                stderr=_Stderr(),  # type: ignore[arg-type]
+                on_listen=lambda port: port_box.update(port=port) or ready.set(),
+                existing_secrets={ENV_VAR: API_KEY},
+                allow_keep=True,
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert ready.wait(5)
+    base = f"http://127.0.0.1:{port_box['port']}"
+    with httpx.Client(base_url=base, timeout=5) as client:
+        page = client.get("/connect")
+        csrf = page.cookies["apikey_oauth_csrf"]
+        failed = client.post(
+            "/connect",
+            data={"csrf_token": csrf, "step": "key", "api_key": NEW_KEY, "keep_api_key": "yes"},
+        )
+        assert failed.status_code == 400
+        assert PROBE_FAILED in failed.text
+        assert NEW_KEY not in failed.text
+        assert API_KEY not in failed.text
+    thread.join(6)
+    assert errors
+    assert memory_keyring.get_password(KEYRING_SERVICE, _username()) == API_KEY
+    leaked = "".join(stderr_lines)
+    assert API_KEY not in leaked
+    assert NEW_KEY not in leaked
+
+
+def test_reset_prechecks_the_saved_permission_policy(memory_keyring: MemoryKeyring) -> None:
+    _store(memory_keyring)
+    _store_policy(memory_keyring, lookup=False, remove=True)
+    saved = _run_update_form(
+        memory_keyring,
+        step_key={"api_key": NEW_KEY},
+        enabled=["remove_item"],
+        allow_keep=False,
+        existing_policy=True,
+    )
+    assert _input_checked(saved["permissions_html"], "remove_item")
+    assert not _input_checked(saved["permissions_html"], "lookup_item")
+    assert "Your saved choices are already checked" in saved["permissions_html"]
+    assert memory_keyring.get_password(KEYRING_SERVICE, _username()) == NEW_KEY
+    assert NEW_KEY not in saved["pages"]
+
+
+def test_key_update_cli_exits_without_running_the_server(tmp_path: Path) -> None:
+    keyring_file = tmp_path / "keyring.json"
+    _seed_file_keyring(keyring_file, API_KEY)
+    policy = ToolPermissionPolicy(
+        allow_read=True,
+        allow_write=False,
+        tools={"lookup_item": True, "remove_item": False, "mystery_action": False},
+        known=("lookup_item", "remove_item", "mystery_action"),
+    )
+    stored = json.loads(keyring_file.read_text(encoding="utf-8"))
+    stored[f"{KEYRING_SERVICE}\0{permissions_username(SERVICE)}"] = policy.to_json()
+    keyring_file.write_text(json.dumps(stored), encoding="utf-8")
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "fastmcp_apikey_oauth.cli",
+            "key",
+            "update",
+            "--env-var",
+            ENV_VAR,
+            "--env-var",
+            "DEMO_TOKEN",
+            "--service",
+            SERVICE,
+            "--no-browser",
+            "--timeout",
+            "15",
+            "--",
+            *_fake_mcp_command(),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_subprocess_env(keyring_file),
+    )
+    url = _wait_for_connect_url(process)
+    with httpx.Client(timeout=5) as client:
+        page = client.get(url)
+        assert "Update an API key" in page.text
+        assert "Keep stored API key" in page.text
+        assert API_KEY not in page.text
+        csrf = page.cookies["apikey_oauth_csrf"]
+        probed = client.post(
+            url,
+            data={
+                "csrf_token": csrf,
+                "step": "key",
+                "api_key": NEW_KEY,
+                "api_key__DEMO_TOKEN": "second-token-value",
+            },
+        )
+        assert probed.status_code == 200
+        assert _input_checked(probed.text, "lookup_item")
+        assert not _input_checked(probed.text, "remove_item")
+        assert NEW_KEY not in probed.text
+        saved = client.post(
+            url,
+            data={"csrf_token": csrf, "step": "permissions", "tool": ["lookup_item", "remove_item"]},
+        )
+        assert saved.status_code == 200
+        assert STDIO_CONNECTED in saved.text
+    stdout, stderr = process.communicate(timeout=15)
+    assert process.returncode == 0
+    assert stdout == b""
+    text = stderr.decode()
+    assert API_KEY not in text
+    assert NEW_KEY not in text
+    assert "second-token-value" not in text
+    stored = json.loads(keyring_file.read_text(encoding="utf-8"))
+    assert stored[f"{KEYRING_SERVICE}\0{_username()}"] == NEW_KEY
+    assert stored[f"{KEYRING_SERVICE}\0{_username(env_var='DEMO_TOKEN')}"] == "second-token-value"
+    assert "remove_item" in stored[f"{KEYRING_SERVICE}\0{permissions_username(SERVICE)}"]
+
+
+def _store_policy(backend: MemoryKeyring, *, lookup: bool, remove: bool) -> None:
+    policy = ToolPermissionPolicy(
+        allow_read=lookup,
+        allow_write=remove,
+        tools={"lookup_item": lookup, "remove_item": remove, "mystery_action": False},
+        known=("lookup_item", "remove_item", "mystery_action"),
+    )
+    backend.set_password(KEYRING_SERVICE, permissions_username(SERVICE), policy.to_json())
+
+
+def _input_checked(html: str, name: str) -> bool:
+    return "checked" in html.split(f'value="{name}"', 1)[1].split(">", 1)[0]
+
+
+def _run_update_form(
+    backend: MemoryKeyring,
+    *,
+    step_key: dict[str, str] | None,
+    enabled: list[str],
+    allow_keep: bool,
+    permissions_only: bool = False,
+    existing_policy: bool = True,
+) -> dict[str, str]:
+    from fastmcp_apikey_oauth.stdio import prompt_for_stdio_connect
+
+    port_box: dict[str, int] = {}
+    ready = threading.Event()
+    errors: list[BaseException] = []
+    policy = ToolPermissionPolicy.from_json(backend.get_password(KEYRING_SERVICE, permissions_username(SERVICE)))
+    stored = backend.get_password(KEYRING_SERVICE, _username())
+
+    def run() -> None:
+        try:
+            prompt_for_stdio_connect(
+                service_name=SERVICE,
+                env_var=ENV_VAR,
+                command=_fake_mcp_command(),
+                timeout=10,
+                open_browser=False,
+                on_listen=lambda port: port_box.update(port=port) or ready.set(),
+                existing_secrets={ENV_VAR: stored} if stored else None,
+                existing_policy=policy if existing_policy else None,
+                permissions_only=permissions_only,
+                allow_keep=allow_keep,
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert ready.wait(5)
+    pages: list[str] = []
+    permissions_html = ""
+    first_html = ""
+    with httpx.Client(base_url=f"http://127.0.0.1:{port_box['port']}", timeout=5) as client:
+        page = client.get("/connect")
+        first_html = page.text
+        pages.append(page.text)
+        csrf = page.cookies["apikey_oauth_csrf"]
+        if step_key is not None:
+            payload = {"csrf_token": csrf, "step": "key"}
+            payload.update({key: value for key, value in step_key.items() if value is not None})
+            probed = client.post("/connect", data=payload)
+            assert probed.status_code == 200, probed.text
+            pages.append(probed.text)
+            permissions_html = probed.text
+        else:
+            permissions_html = page.text
+        saved = client.post("/connect", data={"csrf_token": csrf, "step": "permissions", "tool": enabled})
+        assert saved.status_code == 200, saved.text
+        pages.append(saved.text)
+    thread.join(5)
+    assert not errors, errors
+    assert not thread.is_alive()
+    return {
+        "pages": "\n".join(pages),
+        "permissions_html": permissions_html,
+        "first_html": first_html,
+        "kept": backend.get_password(KEYRING_SERVICE, _username()) or "",
+    }
+
+
 def test_probe_and_proxy_round_trip() -> None:
     command = _fake_mcp_command()
     tools = probe_stdio_tools(command, {ENV_VAR: API_KEY}, timeout=5)

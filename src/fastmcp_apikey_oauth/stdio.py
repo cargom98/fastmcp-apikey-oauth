@@ -25,6 +25,8 @@ from fastmcp_apikey_oauth.form import (
     EMPTY_API_KEY,
     KEY_REJECTED,
     PROBE_FAILED,
+    UPDATE_KEY_REQUIRED,
+    UPDATE_PERMISSIONS_INSTRUCTIONS,
     message_page,
     permissions_page,
     security_headers,
@@ -41,6 +43,7 @@ from fastmcp_apikey_oauth.keychain import (
 from fastmcp_apikey_oauth.permissions import (
     ToolInfo,
     ToolPermissionPolicy,
+    display_policy,
     enabled_names_from_form,
     policy_from_selection,
     tools_from_payload,
@@ -169,6 +172,9 @@ def load_or_prompt_stdio(
     if not missing:
         return secrets, policy
     collector = prompt if prompt is not None else prompt_for_stdio_connect
+    prompt_kwargs: dict[str, Any] = {}
+    if prompt is None:
+        prompt_kwargs["existing_policy"] = policy
     collected = collector(
         service_name=service_name,
         env_var=list(env_vars),
@@ -176,6 +182,7 @@ def load_or_prompt_stdio(
         timeout=timeout,
         open_browser=open_browser,
         stderr=stderr,
+        **prompt_kwargs,
     )
     if isinstance(collected, str):
         if len(env_vars) != 1:
@@ -232,15 +239,44 @@ def prompt_for_stdio_connect(
     open_browser: bool = True,
     stderr: IO[str] | None = None,
     on_listen: Callable[[int], None] | None = None,
+    existing_secrets: Mapping[str, str] | None = None,
+    existing_policy: ToolPermissionPolicy | None = None,
+    permissions_only: bool = False,
+    allow_keep: bool = False,
 ) -> tuple[dict[str, str], ToolPermissionPolicy]:
-    """Bind ``127.0.0.1:0``, collect keys, list tools, save permissions, then shut down."""
+    """Bind ``127.0.0.1:0``, collect keys, list tools, save permissions, then shut down.
+
+    ``allow_keep`` lets a blank password field reuse ``existing_secrets``.
+    ``permissions_only`` skips the key form, probes with the stored keys, and
+    opens on the permission checkboxes. Neither mode writes the keychain until
+    Save, so a failed probe leaves the stored key in place.
+    """
 
     env_vars = [env_var] if isinstance(env_var, str) else list(env_var)
+    stored_secrets = {name: value for name, value in (existing_secrets or {}).items() if name in env_vars and value}
+    for value in stored_secrets.values():
+        register_secret(value)
     csrf_token = secrets.token_urlsafe(32)
     submitted = threading.Event()
     result: dict[str, Any] = {}
     pending: dict[str, Any] = {}
     command_text = " ".join(command)
+    if permissions_only:
+        missing = [name for name in env_vars if name not in stored_secrets]
+        if missing:
+            listed = ", ".join(f"{service_name} ({name})" for name in missing)
+            raise StdioLaunchError(
+                f"No API key stored for {listed}. Run key update without --permissions-only to enter one."
+            )
+        try:
+            discovered = probe_stdio_tools(command, stored_secrets, stderr=stderr)
+        except StdioProbeError as exc:
+            raise StdioLaunchError(
+                "The MCP server could not be started or did not list tools. The stored API key was not changed."
+            ) from exc
+        pending["secrets"] = dict(stored_secrets)
+        pending["discovered"] = discovered
+        pending["tools"] = tools_to_payload(discovered)
 
     def form_html(error: str | None = None) -> str:
         return stdio_connect_page(
@@ -249,16 +285,19 @@ def prompt_for_stdio_connect(
             command=command_text,
             csrf_token=csrf_token,
             error=error,
+            allow_keep=allow_keep,
+            stored_env_vars=tuple(stored_secrets),
         )
 
     def permissions_html(nonce: str, error: str | None = None) -> str:
         tools = tools_from_payload(pending.get("tools"))
-        policy = pending.get("policy")
+        saved = existing_policy if isinstance(existing_policy, ToolPermissionPolicy) else None
         return permissions_page(
             tools=tools,
             csrf_token=csrf_token,
             nonce=nonce,
-            policy=policy if isinstance(policy, ToolPermissionPolicy) else None,
+            policy=display_policy(saved, tools),
+            instructions=UPDATE_PERMISSIONS_INSTRUCTIONS if saved is not None else None,
             error=error,
             stdio=True,
         )
@@ -310,12 +349,20 @@ def prompt_for_stdio_connect(
             collected: dict[str, str] = {}
             for index, name in enumerate(env_vars):
                 field_name = "api_key" if index == 0 else f"api_key__{name}"
-                value = _first(fields.get(field_name))
-                if value is None or value.strip() == "":
-                    self._send(400, form_html(EMPTY_API_KEY), csrf=True)
-                    return
-                register_secret(value)
-                collected[name] = value
+                keep_name = "keep_api_key" if index == 0 else f"keep_api_key__{name}"
+                raw = _first(fields.get(field_name))
+                value = raw.strip() if isinstance(raw, str) else ""
+                keep = _checked(fields, keep_name)
+                if value:
+                    register_secret(value)
+                    collected[name] = value
+                    continue
+                if allow_keep and keep and name in stored_secrets:
+                    collected[name] = stored_secrets[name]
+                    continue
+                message = UPDATE_KEY_REQUIRED if allow_keep else EMPTY_API_KEY
+                self._send(400, form_html(message), csrf=True)
+                return
             try:
                 tools = probe_stdio_tools(command, collected, stderr=stderr)
             except StdioProbeError:
@@ -471,6 +518,59 @@ def run_child(
     return returncode
 
 
+def update_stdio_credentials(
+    *,
+    env_var: str | Sequence[str],
+    command: Sequence[str],
+    service: str | None = None,
+    permissions_only: bool = False,
+    timeout: float = _DEFAULT_TIMEOUT,
+    open_browser: bool = True,
+    stderr: IO[str] | None = None,
+) -> int:
+    """Open the loopback form, save the new key and permissions, then exit.
+
+    The wrapped command is probed and is not left running as the MCP server.
+    """
+
+    env_vars = normalize_env_vars(env_var)
+    wrapped = strip_remainder(command)
+    if not wrapped:
+        raise StdioLaunchError("key update requires a command after --")
+    if timeout <= 0:
+        raise StdioLaunchError("--timeout must be greater than 0")
+    service_name = resolve_service_name(service, wrapped)
+    existing: dict[str, str] = {}
+    missing: list[str] = []
+    for name in env_vars:
+        stored = get_api_key(service_name, name)
+        if stored is None:
+            missing.append(name)
+            continue
+        register_secret(stored)
+        existing[name] = stored
+    if permissions_only and missing:
+        listed = ", ".join(f"{service_name} ({name})" for name in missing)
+        raise StdioLaunchError(
+            f"No API key stored for {listed}. Run key update without --permissions-only to enter one."
+        )
+    policy = ToolPermissionPolicy.from_json(get_tool_permissions(service_name))
+    prompt_for_stdio_connect(
+        service_name=service_name,
+        env_var=env_vars,
+        command=wrapped,
+        timeout=timeout,
+        open_browser=open_browser,
+        stderr=stderr,
+        existing_secrets=existing,
+        existing_policy=policy,
+        permissions_only=permissions_only,
+        allow_keep=not permissions_only,
+    )
+    eprint(f"Updated the stored API key and tool permissions for {service_name}.", stderr)
+    return 0
+
+
 def launch_stdio(
     *,
     env_var: str | Sequence[str],
@@ -503,6 +603,11 @@ def launch_stdio(
         return run_permission_proxy(wrapped, secrets, policy)
     except StdioProbeError as exc:
         raise StdioLaunchError(str(exc)) from exc
+
+
+def _checked(fields: Mapping[str, list[str]], name: str) -> bool:
+    value = _first(fields.get(name))
+    return bool(value and value.strip())
 
 
 def _first(values: list[str] | None) -> str | None:

@@ -2,6 +2,29 @@
 
 All notable changes to `fastmcp-apikey-oauth` are listed here. The package version in `pyproject.toml` matches `fastmcp_apikey_oauth.__version__`.
 
+## v0.6.0 — 2026-12-21
+
+Stored API keys and Read/Write tool permissions can be changed after the first sign-in.
+
+### stdio `key update`
+
+`fastmcp-apikey-oauth key update --env-var VAR [--env-var ...] [--service NAME] [--permissions-only] [--timeout SECONDS] [--no-browser] -- <command>` opens the loopback `/connect` page and exits when the user saves. It does not leave the wrapped command running as the MCP server.
+
+- A stored key can be kept by leaving the field blank or checking **Keep stored API key**. A typed key replaces it.
+- `--permissions-only` skips the key form, loads the stored keys, probes the child with `initialize` and `tools/list`, and opens on the permission checkboxes. A missing key is an error.
+- Step 2 starts from the saved policy. A tool that was not in that policy starts enabled when it is Read and disabled when it is Write.
+- `stdio --reset` still asks for the key, and pre-checks the saved policy when one exists.
+- A failed probe does not change the stored key.
+- `key status` and `key delete` accept repeated `--env-var`. `key status` prints the number and names of allowed tools and never prints a key.
+
+### HTTP `/manage`
+
+`attach_tool_permissions(server, provider)` registers `update_api_key_and_permissions`. Calling it returns a one-time `/manage?txn=...` URL for the current access token. The URL does not contain the API key or the bearer token. `create_manage_url()` and `create_current_manage_url()` build the same link. Pass `register_manage_tool=False` to skip the tool, or call `add_manage_auth_tool(server, provider)` yourself.
+
+The page can keep the current key or accept a new one. `validate_key` runs before a new key replaces the stored one. A rejected key leaves the grant unchanged. Step 2 lists discovered tools with the saved choices already checked. Save updates the active access token and its refresh token in place, so the connected client uses the new key and the new permissions without signing in again. The link expires after 10 minutes, works once, and is CSRF-protected. The built-in tool stays callable even when the saved policy would hide it.
+
+Option A writes the new Fernet ciphertext into the token store. Option B keeps an in-process overlay for tokens that already seal the previous key, so the update lasts for the life of the process.
+
 ## v0.5.0 — 2026-12-21
 
 Sign-in can now test the API key, show every MCP tool as Read or Write, and save that choice before the key is stored.

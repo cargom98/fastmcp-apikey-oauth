@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from html import escape
 
 from fastmcp_apikey_oauth.config import FormOptions
-from fastmcp_apikey_oauth.permissions import ToolInfo, ToolPermissionPolicy, default_policy
+from fastmcp_apikey_oauth.permissions import MANAGE_TOOL_NAME, ToolInfo, ToolPermissionPolicy, default_policy
 from fastmcp_apikey_oauth.urls import is_loopback_host
 
 SIGN_IN_EXPIRED = "Sign-in expired. Start the connection again from your MCP client."
@@ -27,11 +27,28 @@ STDIO_KEYCHAIN_NOTICE = (
 )
 STDIO_CONNECTED = "Connected — you can close this tab"
 EMPTY_API_KEY = "Enter an API key."
+UPDATE_KEY_REQUIRED = "Enter an API key, or keep the stored key."
 PROBE_FAILED = "The MCP server could not be started or did not list tools. Check the key and try again."
 TOOLS_UNAVAILABLE = "Could not list tools. Try again."
 PERMISSIONS_TITLE = "Choose tool permissions"
 PERMISSIONS_INSTRUCTIONS = (
     "Read tools start enabled. Write tools start disabled. Change a category or an individual tool, then save."
+)
+UPDATE_PERMISSIONS_INSTRUCTIONS = (
+    "Your saved choices are already checked. A tool that was not in that saved list starts enabled when it is "
+    "Read and disabled when it is Write. Change a category or an individual tool, then save."
+)
+MANAGE_UPDATED = "Updated — you can close this tab"
+MANAGE_EXPIRED = "This update link has expired or was already used. Ask your MCP client for a new one."
+STDIO_KEEP_KEY = "Keep stored API key"
+HTTP_KEEP_KEY = "Keep current API key"
+STDIO_UPDATE_HINT = (
+    "Leave a field blank, or keep its box checked, to keep that stored key. Enter a new key to replace it. "
+    "Stored keys are not shown."
+)
+HTTP_UPDATE_HINT = (
+    "Leave the field blank, or keep the box checked, to keep the current API key. "
+    "Enter a new key to replace it. The current key is not shown."
 )
 
 _BASE_HEADERS = {
@@ -42,7 +59,7 @@ _BASE_HEADERS = {
 
 
 def security_headers(*, nonce: str | None = None) -> dict[str, str]:
-    """Headers required on every ``/connect`` response."""
+    """Headers required on every ``/connect`` and ``/manage`` response."""
 
     script = f"script-src 'nonce-{nonce}'" if nonce else "script-src 'none'"
     headers = dict(_BASE_HEADERS)
@@ -53,10 +70,10 @@ def security_headers(*, nonce: str | None = None) -> dict[str, str]:
     return headers
 
 
-def message_page(text: str) -> str:
+def message_page(text: str, *, title: str = "Connect an API key") -> str:
     """A page with one escaped sentence and no form."""
 
-    return _document("Connect an API key", f"<p>{escape(text)}</p>")
+    return _document(title, f"<p>{escape(text)}</p>")
 
 
 def stdio_connect_page(
@@ -66,28 +83,50 @@ def stdio_connect_page(
     command: str,
     csrf_token: str,
     error: str | None = None,
+    allow_keep: bool = False,
+    stored_env_vars: Sequence[str] = (),
 ) -> str:
-    """Password form for the stdio launcher. Each key is a POST field."""
+    """Password form for the stdio launcher. Each key is a POST field.
+
+    When ``allow_keep`` is set, a stored variable can be left blank. The
+    password input is not filled with the stored key.
+    """
 
     env_vars = [env_var] if isinstance(env_var, str) else list(env_var)
+    stored = set(stored_env_vars)
     error_html = f"<p class='error'>{escape(error)}</p>" if error else ""
-    fields = []
+    fields: list[str] = []
     for index, name in enumerate(env_vars):
         field_name = "api_key" if index == 0 else f"api_key__{name}"
+        keep_name = "keep_api_key" if index == 0 else f"keep_api_key__{name}"
+        can_keep = allow_keep and name in stored
+        required = "" if can_keep else " required"
+        keep_box = ""
+        if can_keep:
+            keep_box = (
+                "<label class='keep'>"
+                f'<input type="checkbox" name="{escape(keep_name, quote=True)}" value="yes" checked> '
+                f"{escape(STDIO_KEEP_KEY)}"
+                "</label>"
+            )
         fields.append(
             "<label>"
             f"{escape(name)}"
-            f'<input type="password" name="{escape(field_name, quote=True)}" autocomplete="off" required>'
+            f'<input type="password" name="{escape(field_name, quote=True)}" autocomplete="off"{required}>'
             "</label>"
+            f"{keep_box}"
         )
     env_label = ", ".join(env_vars)
+    title = "Update an API key" if allow_keep else "Connect an API key"
+    hint = f"<p>{escape(STDIO_UPDATE_HINT)}</p>" if allow_keep else ""
     body = f"""
 {error_html}
-<h1>Connect an API key</h1>
+<h1>{escape(title)}</h1>
 <p>{escape(STDIO_KEYCHAIN_NOTICE)}</p>
 <p>Service: {escape(service_name)}</p>
 <p>Command: {escape(command)}</p>
 <p>Environment variable: {escape(env_label)}</p>
+{hint}
 <form method="post" action="/connect">
   <input type="hidden" name="csrf_token" value="{escape(csrf_token, quote=True)}">
   <input type="hidden" name="step" value="key">
@@ -95,7 +134,7 @@ def stdio_connect_page(
   <button type="submit">Test and continue</button>
 </form>
 """
-    return _document("Connect an API key", body)
+    return _document(title, body)
 
 
 def stdio_connected_page() -> str:
@@ -157,11 +196,15 @@ def permissions_page(
     policy: ToolPermissionPolicy | None = None,
     error: str | None = None,
     stdio: bool = False,
+    action: str = "/connect",
+    instructions: str | None = None,
 ) -> str:
     """Step 2: Read and Write tool checkboxes. The API key is not in this HTML."""
 
-    chosen = policy if policy is not None else default_policy(tools)
+    visible = [tool for tool in tools if tool.name != MANAGE_TOOL_NAME]
+    chosen = policy if policy is not None else default_policy(visible)
     error_html = f"<p class='error'>{escape(error)}</p>" if error else ""
+    guidance = instructions if instructions is not None else PERMISSIONS_INSTRUCTIONS
     meta = ""
     if client_name:
         meta += f"<p>Client: {escape(client_name)}</p>"
@@ -172,14 +215,14 @@ def permissions_page(
     txn_field = ""
     if txn_id is not None:
         txn_field = f'<input type="hidden" name="txn" value="{escape(txn_id, quote=True)}">'
-    read_tools = [tool for tool in tools if tool.category == "read"]
-    write_tools = [tool for tool in tools if tool.category == "write"]
+    read_tools = [tool for tool in visible if tool.category == "read"]
+    write_tools = [tool for tool in visible if tool.category == "write"]
     body = f"""
 {error_html}
 <h1>{escape(PERMISSIONS_TITLE)}</h1>
-<p>{escape(PERMISSIONS_INSTRUCTIONS)}</p>
+<p>{escape(guidance)}</p>
 {meta}
-<form method="post" action="/connect" id="permissions-form">
+<form method="post" action="{escape(action, quote=True)}" id="permissions-form">
   <input type="hidden" name="csrf_token" value="{escape(csrf_token, quote=True)}">
   <input type="hidden" name="step" value="permissions">
   {txn_field}
@@ -190,6 +233,43 @@ def permissions_page(
 """
     _ = stdio
     return _document(PERMISSIONS_TITLE, body, nonce=nonce)
+
+
+def manage_key_page(
+    *,
+    txn_id: str,
+    csrf_token: str,
+    error: str | None = None,
+    two_step: bool = False,
+) -> str:
+    """Key step for ``/manage``. The current key is not copied into the page."""
+
+    error_html = f"<p class='error'>{escape(error)}</p>" if error else ""
+    submit = "Continue to permissions" if two_step else "Save"
+    body = f"""
+{error_html}
+<h1>Update an API key</h1>
+<p>{escape(HTTP_UPDATE_HINT)}</p>
+<form method="post" action="/manage">
+  <input type="hidden" name="txn" value="{escape(txn_id, quote=True)}">
+  <input type="hidden" name="csrf_token" value="{escape(csrf_token, quote=True)}">
+  <input type="hidden" name="step" value="key">
+  <label class="keep">
+    <input type="checkbox" name="keep_api_key" value="yes" checked> {escape(HTTP_KEEP_KEY)}
+  </label>
+  <label>API key
+    <input type="password" name="api_key" autocomplete="off">
+  </label>
+  <button type="submit">{escape(submit)}</button>
+</form>
+"""
+    return _document("Update an API key", body)
+
+
+def updated_page() -> str:
+    """Confirmation after an in-place key or permission update."""
+
+    return _document("Updated", f"<p>{escape(MANAGE_UPDATED)}</p>")
 
 
 def _category_section(

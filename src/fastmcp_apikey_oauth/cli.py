@@ -1,6 +1,7 @@
 """``fastmcp-apikey-oauth`` command line.
 
-``stdio`` never writes to stdout. ``key status``, ``key delete``, and ``suggest`` may.
+``stdio`` and ``key update`` never write to stdout. ``key status``, ``key delete``,
+and ``suggest`` may.
 """
 
 from __future__ import annotations
@@ -16,13 +17,15 @@ from fastmcp_apikey_oauth.keychain import (
     get_api_key,
     get_tool_permissions,
 )
+from fastmcp_apikey_oauth.permissions import ToolPermissionPolicy, format_permission_status
 from fastmcp_apikey_oauth.stdio import (
     StdioLaunchError,
     eprint,
     launch_stdio,
+    normalize_env_vars,
     resolve_service_name,
     strip_remainder,
-    validate_env_var,
+    update_stdio_credentials,
 )
 from fastmcp_apikey_oauth.suggest import SuggestError, analyze_mcp_file, format_human, format_json
 
@@ -83,16 +86,42 @@ def _parser() -> argparse.ArgumentParser:
     stdio.add_argument("--no-browser", action="store_true", help="Print the form URL and do not open a browser.")
     stdio.add_argument("wrapped", nargs=argparse.REMAINDER, help="Command to run, usually after --.")
 
-    key = sub.add_parser("key", help="Inspect or delete a stored stdio API key.")
+    key = sub.add_parser("key", help="Inspect, update, or delete a stored stdio API key.")
     key_sub = key.add_subparsers(dest="key_command", required=True)
     for name, help_text in (
         ("status", "Report whether a key is stored. Never prints the key."),
         ("delete", "Delete a stored key from the OS keychain."),
     ):
         item = key_sub.add_parser(name, help=help_text)
-        item.add_argument("--env-var", required=True)
+        item.add_argument(
+            "--env-var",
+            required=True,
+            action="append",
+            dest="env_vars",
+            help="Environment variable to inspect. Repeat for more than one secret.",
+        )
         item.add_argument("--service")
         item.add_argument("wrapped", nargs=argparse.REMAINDER)
+    update = key_sub.add_parser(
+        "update",
+        help="Update a stored API key and tool permissions in the browser, then exit.",
+    )
+    update.add_argument(
+        "--env-var",
+        required=True,
+        action="append",
+        dest="env_vars",
+        help="Environment variable the child process reads. Repeat for more than one secret.",
+    )
+    update.add_argument("--service", help="Keychain service slug. Defaults to a slug of the wrapped command.")
+    update.add_argument(
+        "--permissions-only",
+        action="store_true",
+        help="Skip the key form and open the saved tool permissions. Fails if a key is missing.",
+    )
+    update.add_argument("--timeout", type=float, default=300.0, help="Seconds to wait for the browser form.")
+    update.add_argument("--no-browser", action="store_true", help="Print the form URL and do not open a browser.")
+    update.add_argument("wrapped", nargs=argparse.REMAINDER, help="Command to probe, usually after --.")
 
     suggest = sub.add_parser(
         "suggest",
@@ -113,28 +142,36 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _run_key(args: argparse.Namespace) -> int:
-    env_var = validate_env_var(args.env_var)
-    service_name = resolve_service_name(args.service, strip_remainder(args.wrapped))
+    env_vars = normalize_env_vars(args.env_vars)
+    wrapped = strip_remainder(args.wrapped)
+    service_name = resolve_service_name(args.service, wrapped)
+    if args.key_command == "update":
+        return update_stdio_credentials(
+            env_var=env_vars,
+            command=wrapped,
+            service=args.service,
+            permissions_only=args.permissions_only,
+            timeout=args.timeout,
+            open_browser=not args.no_browser,
+        )
     if args.key_command == "status":
-        stored = get_api_key(service_name, env_var)
-        policy = get_tool_permissions(service_name)
-        if stored is None:
-            print(f"No API key stored for {service_name} ({env_var}).")
-        else:
-            print(f"API key stored for {service_name} ({env_var}).")
-        if policy is None:
-            print(f"No tool permission policy stored for {service_name}.")
-        else:
-            print(f"Tool permission policy stored for {service_name}.")
+        for env_var in env_vars:
+            stored = get_api_key(service_name, env_var)
+            if stored is None:
+                print(f"No API key stored for {service_name} ({env_var}).")
+            else:
+                print(f"API key stored for {service_name} ({env_var}).")
+        policy = ToolPermissionPolicy.from_json(get_tool_permissions(service_name))
+        print(format_permission_status(service_name, policy))
         return 0
     if args.key_command == "delete":
-        removed = delete_api_key(service_name, env_var)
-        policy_removed = delete_tool_permissions(service_name)
-        if removed:
-            print(f"Deleted API key for {service_name} ({env_var}).")
-        else:
-            print(f"No API key stored for {service_name} ({env_var}).")
-        if policy_removed:
+        for env_var in env_vars:
+            removed = delete_api_key(service_name, env_var)
+            if removed:
+                print(f"Deleted API key for {service_name} ({env_var}).")
+            else:
+                print(f"No API key stored for {service_name} ({env_var}).")
+        if delete_tool_permissions(service_name):
             print(f"Deleted tool permission policy for {service_name}.")
         return 0
     raise StdioLaunchError("unknown key command")

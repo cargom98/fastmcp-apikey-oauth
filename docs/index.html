@@ -465,7 +465,8 @@ mount_key_form(mcp, provider)</pre></div>
     <section id="permissions">
       <h2>Tool permissions</h2>
       <p>HTTP servers that call <code>attach_tool_permissions(mcp, provider)</code>, and every stdio launch, use a two-step <code>/connect</code> page. Step 1 tests the API key. Step 2 lists discovered tools under Read and Write. Read starts checked. Write starts unchecked. The API key stays in server memory until Save. It is not copied into the Step 2 page, a cookie, or the URL.</p>
-      <p>Annotations win: <code>readOnlyHint: true</code> is Read, and <code>readOnlyHint: false</code> or <code>destructiveHint: true</code> is Write. Other tools are classified from the name. Unknown names are Write. Tools added after Save are denied. <code>tools/list</code> hides denied tools. <code>tools/call</code> rejects them. HTTP tokens issued without a tool source keep the original one-step form and allow every tool. A stdio key stored before this flow still launches the child directly until <code>--reset</code>.</p>
+      <p>Annotations win: <code>readOnlyHint: true</code> is Read, and <code>readOnlyHint: false</code> or <code>destructiveHint: true</code> is Write. Other tools are classified from the name. Unknown names are Write. Tools added after Save are denied until the user updates permissions or connects again. <code>tools/list</code> hides denied tools. <code>tools/call</code> rejects them. HTTP tokens issued without a tool source keep the original one-step form and allow every tool. A stdio key stored before this flow still launches the child directly until <code>--reset</code>.</p>
+      <p>To change a key or the saved checkboxes later, use <code>key update</code> for stdio, or call <code>update_api_key_and_permissions</code> on an HTTP server. That tool returns a one-time <code>/manage?txn=...</code> link. Leave the key blank to keep it, or enter a new one. Saved choices start checked. A new Read tool starts checked and a new Write tool starts unchecked. Save updates the current token in place. The built-in tool stays callable even when other tools are off.</p>
       <div class="code"><button class="copy" type="button">Copy</button><pre>from fastmcp_apikey_oauth.fastmcp import ApiKeyOAuthProvider, attach_tool_permissions
 
 provider = ApiKeyOAuthProvider(base_url="http://127.0.0.1:8000", validate_key=validate_key)
@@ -503,15 +504,17 @@ attach_tool_permissions(mcp, provider)</pre></div>
     <section id="cli">
       <h2>CLI reference</h2>
       <div class="code"><button class="copy" type="button">Copy</button><pre>fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY [--env-var OTHER_TOKEN] [--service NAME] [--reset] [--timeout 300] [--no-browser] -- npx -y firecrawl-mcp
-fastmcp-apikey-oauth key status --env-var FIRECRAWL_API_KEY [--service NAME]
-fastmcp-apikey-oauth key delete --env-var FIRECRAWL_API_KEY [--service NAME]
+fastmcp-apikey-oauth key status --env-var FIRECRAWL_API_KEY [--env-var OTHER_TOKEN] [--service NAME]
+fastmcp-apikey-oauth key delete --env-var FIRECRAWL_API_KEY [--env-var OTHER_TOKEN] [--service NAME]
+fastmcp-apikey-oauth key update --env-var FIRECRAWL_API_KEY [--env-var OTHER_TOKEN] [--service NAME] [--permissions-only] [--timeout 300] [--no-browser] -- npx -y firecrawl-mcp
 fastmcp-apikey-oauth suggest path/to/mcp.json [--json] [--check]</pre></div>
       <ul>
-        <li><code>stdio</code> never writes wrapper output to stdout.</li>
-        <li>Repeat <code>--env-var</code> when the child process needs more than one secret.</li>
-        <li><code>--reset</code> ignores a stored key and prompts again.</li>
+        <li><code>stdio</code> and <code>key update</code> never write wrapper output to stdout.</li>
+        <li>Repeat <code>--env-var</code> when the child process needs more than one secret. <code>key status</code> and <code>key delete</code> accept the same repeated flag.</li>
+        <li><code>--reset</code> ignores a stored key and prompts again. When a permission policy is already stored, Step 2 starts with those choices checked.</li>
+        <li><code>key update</code> saves a new key or a new permission policy, then exits. Leave a key blank to keep the stored one. <code>--permissions-only</code> opens Step 2 directly.</li>
         <li><code>--no-browser</code> prints the form URL on stderr.</li>
-        <li><code>key status</code> and <code>key delete</code> never print the key value.</li>
+        <li><code>key status</code> prints whether each key is stored and which tool names are allowed. It never prints a key value. <code>key delete</code> removes the keys and the permission policy.</li>
         <li><code>suggest</code> inspects <code>mcpServers</code> or <code>servers</code> configs and prints a read-only rewrite that removes plaintext API keys from <code>env</code> and <code>headers</code>. It never prints secret values. <code>--json</code> prints the suggested config. <code>--check</code> exits 1 when plaintext secrets are found.</li>
       </ul>
       <p>More detail: <a href="architecture.md">Architecture</a>, <a href="spec/02-token-storage.md">Token storage</a>, <a href="spec/03-security-model.md">Security model</a>.</p>

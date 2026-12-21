@@ -51,7 +51,8 @@ from fastmcp_apikey_oauth.discovery import (
     preserved_url,
     registration_options,
 )
-from fastmcp_apikey_oauth.http import connect_handlers
+from fastmcp_apikey_oauth.errors import ApiKeyOAuthError
+from fastmcp_apikey_oauth.http import connect_handlers, manage_handlers
 from fastmcp_apikey_oauth.store import TokenStore
 
 
@@ -102,6 +103,19 @@ class ApiKeyOAuthProvider:
             from fastmcp_apikey_oauth.enforce import attach_tool_permissions
 
             attach_tool_permissions(source, self)
+
+    async def create_manage_url(self, access_token: str | None = None) -> str:
+        """Create a one-time ``/manage?txn=`` URL for an active access token."""
+
+        from fastmcp_apikey_oauth.context import current_access_token
+
+        token = access_token if access_token is not None else current_access_token()
+        if not token:
+            raise ApiKeyOAuthError("create_manage_url() needs an active access token")
+        url = await self._state.core.create_manage_url(token)
+        if not url:
+            raise ApiKeyOAuthError("The access token cannot open an update page")
+        return url
 
     def bind_tool_source(self, server: Any) -> None:
         """List tools from ``server`` on the two-step ``/connect`` page."""
@@ -193,12 +207,29 @@ class _CoreTokenVerifier:
         return await self._provider.load_access_token(token)
 
 
-def attach_tool_permissions(mcp: Any, provider: ApiKeyOAuthProvider) -> None:
-    """Enable tool discovery on ``/connect`` and enforce saved tool permissions."""
+def attach_tool_permissions(
+    mcp: Any,
+    provider: ApiKeyOAuthProvider,
+    *,
+    register_manage_tool: bool = True,
+) -> None:
+    """Enable tool discovery on ``/connect`` and enforce saved tool permissions.
+
+    Also registers ``update_api_key_and_permissions`` unless ``register_manage_tool``
+    is false. That tool returns a one-time ``/manage`` URL and stays callable.
+    """
 
     from fastmcp_apikey_oauth.enforce import attach_tool_permissions as attach
 
-    attach(mcp, provider)
+    attach(mcp, provider, register_manage_tool=register_manage_tool)
+
+
+def add_manage_auth_tool(mcp: Any, provider: ApiKeyOAuthProvider) -> None:
+    """Register the tool that returns a one-time ``/manage`` URL."""
+
+    from fastmcp_apikey_oauth.enforce import add_manage_auth_tool as add_tool
+
+    add_tool(mcp, provider)
 
 
 def mount_key_form(mcp: Any, provider: ApiKeyOAuthProvider) -> None:
@@ -209,6 +240,7 @@ def mount_key_form(mcp: Any, provider: ApiKeyOAuthProvider) -> None:
     """
 
     get_handler, post_handler = connect_handlers(provider._state.core)
+    manage_get, manage_post = manage_handlers(provider._state.core)
 
     @mcp.custom_route("/connect", methods=["GET"])  # type: ignore[untyped-decorator]
     async def connect_get(request: Any) -> Any:
@@ -217,6 +249,14 @@ def mount_key_form(mcp: Any, provider: ApiKeyOAuthProvider) -> None:
     @mcp.custom_route("/connect", methods=["POST"])  # type: ignore[untyped-decorator]
     async def connect_post(request: Any) -> Any:
         return await post_handler(request)
+
+    @mcp.custom_route("/manage", methods=["GET"])  # type: ignore[untyped-decorator]
+    async def manage_get_route(request: Any) -> Any:
+        return await manage_get(request)
+
+    @mcp.custom_route("/manage", methods=["POST"])  # type: ignore[untyped-decorator]
+    async def manage_post_route(request: Any) -> Any:
+        return await manage_post(request)
 
 
 def finalize_app(app: Any, provider: ApiKeyOAuthProvider) -> Any:

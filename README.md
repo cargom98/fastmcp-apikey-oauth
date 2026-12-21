@@ -23,7 +23,7 @@ pip install "fastmcp-apikey-oauth[mcp]"
 uvx fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
 ```
 
-`0.5.0` is the version in this tree. Live installs resolve the latest published release.
+`0.6.0` is the version in this tree. Live installs resolve the latest published release.
 
 ## 1. In-process Python library (HTTP MCP servers)
 
@@ -149,7 +149,9 @@ attach_tool_permissions(mcp, provider)
 
 The official SDK uses the same helper from `fastmcp_apikey_oauth.mcp`. Without a tool source, `/connect` stays the original one-step form.
 
-Classification uses MCP `annotations` first (`readOnlyHint: true` is Read; `readOnlyHint: false` or `destructiveHint: true` is Write). Otherwise the tool name is matched against read verbs such as `get`, `list`, `search`, and `lookup`. Any other name is Write. A tool added after Save is denied until the user connects again. `tools/list` omits denied tools. `tools/call` for a denied tool returns an error and does not run the tool. `current_tool_permissions()` reads the policy for the current request. A token issued by the one-step form has no policy, so every tool stays available.
+`attach_tool_permissions` also registers `update_api_key_and_permissions`. The user can ask the MCP client to call it. The tool returns a one-time `/manage?txn=...` URL bound to the current access token. The URL does not contain the API key or the bearer token. The page lets the user keep the current key or enter a new one (`validate_key` runs before a new key is stored), then shows the saved Read/Write choices already checked. A tool that was not in that saved list starts enabled when it is Read and disabled when it is Write. Save updates the active grant in place, including its refresh token, so the connected client picks up the new key and the new permissions without signing in again. The link expires after 10 minutes, works once, and uses the same CSRF cookie as `/connect`. The built-in tool stays callable even when the saved policy would hide it. Pass `register_manage_tool=False` to skip it, or call `add_manage_auth_tool(mcp, provider)` later. `create_manage_url()` on the provider and `create_current_manage_url()` build the same link.
+
+Classification uses MCP `annotations` first (`readOnlyHint: true` is Read; `readOnlyHint: false` or `destructiveHint: true` is Write). Otherwise the tool name is matched against read verbs such as `get`, `list`, `search`, and `lookup`. Any other name is Write. A tool added after Save is denied until the user updates permissions or connects again. `tools/list` omits denied tools. `tools/call` for a denied tool returns an error and does not run the tool. `current_tool_permissions()` reads the policy for the current request. A token issued by the one-step form has no policy, so every tool stays available. An Option B update applies for the life of this process, because the original key is sealed inside the token the client already holds. Option A writes the new ciphertext into the token store.
 
 #### Official `mcp` SDK 2.x (`MCPServer`)
 
@@ -260,10 +262,12 @@ Keys are stored under service `fastmcp-apikey-oauth` and username `{service}:{en
 ```bash
 fastmcp-apikey-oauth key status --env-var FIRECRAWL_API_KEY --service firecrawl
 fastmcp-apikey-oauth key delete --env-var FIRECRAWL_API_KEY --service firecrawl
+fastmcp-apikey-oauth key update --env-var FIRECRAWL_API_KEY --service firecrawl -- npx -y firecrawl-mcp
+fastmcp-apikey-oauth key update --permissions-only --env-var FIRECRAWL_API_KEY --service firecrawl -- npx -y firecrawl-mcp
 fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY --reset -- npx -y firecrawl-mcp
 ```
 
-`key status` and `key delete` never print the key value. `key status` also reports whether a tool permission policy is stored. `key delete` removes that policy along with the key. `--reset` ignores a stored key and prompts again, including the tool list. `--service NAME` pins the keyring slug. `--no-browser` prints the form URL on stderr for you to open by hand. Repeat `--env-var` when the child process needs more than one secret. The permission policy is stored in the keychain under `{service}:__tool_permissions__`.
+`key status` and `key delete` never print the key value. Repeat `--env-var` on either command. `key status` prints how many tools are allowed and their names. `key delete` removes that policy along with each named key. `key update` opens the same loopback `/connect` page, then exits. It does not leave the wrapped command running. Leave a key blank, or keep "Keep stored API key" checked, to reuse the stored key. Enter a new key to replace it. Step 2 opens with the saved checkboxes already checked. A newly discovered Read tool starts checked and a newly discovered Write tool starts unchecked. `--permissions-only` skips the key form, loads the stored keys, and opens on Step 2. It exits with an error if a key is missing, and a failed probe leaves the stored key in place. `--reset` still asks for a key and, when a policy is already stored, pre-checks that policy on Step 2. `--service NAME` pins the keyring slug. `--no-browser` prints the form URL on stderr for you to open by hand. Repeat `--env-var` when the child process needs more than one secret. The permission policy is stored in the keychain under `{service}:__tool_permissions__`.
 
 ### Suggest changes for an existing `mcp.json`
 

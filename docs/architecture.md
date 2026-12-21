@@ -92,6 +92,8 @@ Form requirements (normative for the library):
 
 When a tool source is configured, the first successful POST does not issue the code. It holds the validated key in the pending transaction and renders Read and Write checkboxes. Read starts checked. Write starts unchecked. Save is the POST that creates the code. The key is not copied into that page. A server with no tool source still issues the code on the first POST.
 
+A later change uses `GET /manage?txn=...` and `POST /manage`. The transaction is single-use, expires after 10 minutes, and is bound to the active access token. The URL does not carry the API key or the bearer token. Save replaces the grant's encrypted key and saved tool policy in place. The stdio `key update` command uses the loopback `/connect` page the same way, then exits.
+
 After a successful Save, or after the one-step POST, the server creates a single-use authorization code (at least 160 bits of entropy; this library uses 256) bound to the PKCE challenge, client, redirect URI, and `resource`. TTL is 60 seconds by default, and must not exceed 300 seconds. The redirect includes `iss` set to the exact issuer string. The official simple-auth example's redirect, as described in review, carries `code` and `state` and does not document `iss`. This library adds `iss` because clients must validate it. Phase 1 tests confirm each target client accepts the parameter. Do not append `iss` twice if the host SDK already appends it.
 
 ## Scopes, refresh, and clients that send their own defaults
