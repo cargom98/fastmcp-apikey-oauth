@@ -8,16 +8,18 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, RedirectResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from fastmcp_apikey_oauth.core import OAuthCore
+from fastmcp_apikey_oauth.core import OAuthCore, SubmitResult
 from fastmcp_apikey_oauth.errors import CoreError
 from fastmcp_apikey_oauth.form import (
     MANAGE_EXPIRED,
     RATE_LIMITED,
     SIGN_IN_EXPIRED,
+    error_payload,
     message_page,
     security_headers,
+    wants_json_response,
 )
 
 CSRF_COOKIE = "apikey_oauth_csrf"
@@ -42,8 +44,9 @@ def connect_handlers(
         return response
 
     async def connect_post(request: Request) -> Response:
+        wants_json = wants_json_response(request.headers.get("accept"))
         if "api_key" in request.query_params:
-            return _message(SIGN_IN_EXPIRED, 400)
+            return _json_or_message(SIGN_IN_EXPIRED, 400, wants_json=wants_json)
         form = await request.form()
         txn = _form_str(form.get("txn"))
         api_key = _form_str(form.get("api_key"))
@@ -67,25 +70,9 @@ def connect_handlers(
                 cookie_csrf=request.cookies.get(CSRF_COOKIE),
                 client_ip=_client_ip(request),
                 api_key_in_query=False,
+                wants_json=wants_json,
             )
-        if result.kind == "redirect" and result.redirect_url:
-            redirect = RedirectResponse(result.redirect_url, status_code=302, headers=security_headers())
-            return redirect
-        if result.kind == "form" and result.html is not None:
-            form_response = HTMLResponse(
-                result.html,
-                status_code=result.status_code,
-                headers=security_headers(nonce=result.nonce),
-            )
-            if result.csrf_token:
-                _set_csrf_cookie(form_response, request, result.csrf_token)
-            return form_response
-        if result.status_code == 429:
-            headers = security_headers()
-            if result.retry_after is not None:
-                headers["Retry-After"] = str(result.retry_after)
-            return HTMLResponse(message_page(RATE_LIMITED), status_code=429, headers=headers)
-        return _message(SIGN_IN_EXPIRED, 400)
+        return _connect_result(result, request, wants_json=wants_json)
 
     return connect_get, connect_post
 
@@ -109,8 +96,9 @@ def manage_handlers(
         return response
 
     async def manage_post(request: Request) -> Response:
+        wants_json = wants_json_response(request.headers.get("accept"))
         if "api_key" in request.query_params:
-            return _message(MANAGE_EXPIRED, 400, title="Update an API key")
+            return _json_or_message(MANAGE_EXPIRED, 400, title="Update an API key", wants_json=wants_json)
         form = await request.form()
         txn = _form_str(form.get("txn"))
         api_key = _form_str(form.get("api_key"))
@@ -136,28 +124,102 @@ def manage_handlers(
                 cookie_csrf=request.cookies.get(CSRF_COOKIE),
                 client_ip=_client_ip(request),
                 api_key_in_query=False,
+                wants_json=wants_json,
             )
-        if result.kind == "form" and result.html is not None:
-            form_response = HTMLResponse(
-                result.html,
-                status_code=result.status_code,
-                headers=security_headers(nonce=result.nonce),
-            )
-            if result.csrf_token:
-                _set_csrf_cookie(form_response, request, result.csrf_token)
-            return form_response
-        if result.status_code == 429:
-            headers = security_headers()
-            if result.retry_after is not None:
-                headers["Retry-After"] = str(result.retry_after)
-            return HTMLResponse(
-                message_page(RATE_LIMITED, title="Update an API key"),
-                status_code=429,
-                headers=headers,
-            )
-        return _message(MANAGE_EXPIRED, 400, title="Update an API key")
+        return _manage_result(result, request, wants_json=wants_json)
 
     return manage_get, manage_post
+
+
+def _connect_result(result: SubmitResult, request: Request, *, wants_json: bool) -> Response:
+    if result.kind == "json" and result.payload is not None:
+        return _json_result(result, request)
+    if result.kind == "redirect" and result.redirect_url:
+        return RedirectResponse(result.redirect_url, status_code=302, headers=security_headers())
+    if result.kind == "form" and result.html is not None:
+        form_response = HTMLResponse(
+            result.html,
+            status_code=result.status_code,
+            headers=security_headers(nonce=result.nonce),
+        )
+        if result.csrf_token:
+            _set_csrf_cookie(form_response, request, result.csrf_token)
+        return form_response
+    if result.status_code == 429:
+        if wants_json:
+            return _json_result(
+                SubmitResult(
+                    kind="json",
+                    status_code=429,
+                    retry_after=result.retry_after,
+                    payload=error_payload(RATE_LIMITED),
+                ),
+                request,
+            )
+        headers = security_headers()
+        if result.retry_after is not None:
+            headers["Retry-After"] = str(result.retry_after)
+        return HTMLResponse(message_page(RATE_LIMITED), status_code=429, headers=headers)
+    return _json_or_message(SIGN_IN_EXPIRED, 400, wants_json=wants_json)
+
+
+def _manage_result(result: SubmitResult, request: Request, *, wants_json: bool) -> Response:
+    if result.kind == "json" and result.payload is not None:
+        return _json_result(result, request)
+    if result.kind == "form" and result.html is not None:
+        form_response = HTMLResponse(
+            result.html,
+            status_code=result.status_code,
+            headers=security_headers(nonce=result.nonce),
+        )
+        if result.csrf_token:
+            _set_csrf_cookie(form_response, request, result.csrf_token)
+        return form_response
+    if result.status_code == 429:
+        if wants_json:
+            return _json_result(
+                SubmitResult(
+                    kind="json",
+                    status_code=429,
+                    retry_after=result.retry_after,
+                    payload=error_payload(RATE_LIMITED),
+                ),
+                request,
+            )
+        headers = security_headers()
+        if result.retry_after is not None:
+            headers["Retry-After"] = str(result.retry_after)
+        return HTMLResponse(
+            message_page(RATE_LIMITED, title="Update an API key"),
+            status_code=429,
+            headers=headers,
+        )
+    return _json_or_message(MANAGE_EXPIRED, 400, title="Update an API key", wants_json=wants_json)
+
+
+def _json_result(result: SubmitResult, request: Request) -> JSONResponse:
+    response = JSONResponse(
+        result.payload or error_payload(SIGN_IN_EXPIRED),
+        status_code=result.status_code,
+        headers=security_headers(nonce=result.nonce),
+    )
+    if result.retry_after is not None:
+        response.headers["Retry-After"] = str(result.retry_after)
+    if result.csrf_token:
+        _set_csrf_cookie(response, request, result.csrf_token)
+    return response
+
+
+def _json_or_message(
+    text: str,
+    status_code: int,
+    *,
+    title: str = "Connect an API key",
+    wants_json: bool,
+) -> Response:
+    if wants_json:
+        return JSONResponse(error_payload(text), status_code=status_code, headers=security_headers())
+    return _message(text, status_code, title=title)
 
 
 def _message(text: str, status_code: int, *, title: str = "Connect an API key") -> HTMLResponse:

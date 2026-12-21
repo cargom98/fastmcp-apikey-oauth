@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="fmcp-logo-title">
+  <title id="fmcp-logo-title">fastmcp-apikey-oauth</title>
+  <defs>
+    <linearGradient id="fmcp-logo-grad" x1="10" y1="4" x2="54" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="fmcp-logo-key" x1="24" y1="22" x2="42" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ecfeff"/>
+      <stop offset="1" stop-color="#a5b4fc"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#fmcp-logo-grad)" d="M32 3.5 54.5 12v17.2c0 13.6-9.2 24.2-22.5 29.3C18.7 53.4 9.5 42.8 9.5 29.2V12L32 3.5Z"/>
+  <path fill="#0b1220" d="M32 8.2 50 14.8v14.2c0 11.1-7.4 19.8-18 24.1-10.6-4.3-18-13-18-24.1V14.8L32 8.2Z"/>
+  <circle cx="27.2" cy="27.4" r="6.1" fill="none" stroke="url(#fmcp-logo-key)" stroke-width="3.1"/>
+  <circle cx="27.2" cy="27.4" r="2.15" fill="url(#fmcp-logo-key)"/>
+  <path fill="url(#fmcp-logo-key)" d="M32.4 29.6h13.1c.7 0 1.2.5 1.2 1.2v2.1c0 .7-.5 1.2-1.2 1.2h-2.1v2.4c0 .6-.5 1.1-1.1 1.1h-2.2c-.6 0-1.1-.5-1.1-1.1v-2.4h-6.6c-.7 0-1.2-.5-1.2-1.2v-2.1c0-.7.5-1.2 1.2-1.2Z"/>
+</svg>

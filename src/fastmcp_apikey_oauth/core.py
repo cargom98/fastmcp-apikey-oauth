@@ -22,12 +22,17 @@ from fastmcp_apikey_oauth.crypto import FernetSecretBox
 from fastmcp_apikey_oauth.errors import CoreError, InvalidApiKey
 from fastmcp_apikey_oauth.form import (
     KEY_REJECTED,
+    MANAGE_EXPIRED,
+    RATE_LIMITED,
+    SIGN_IN_EXPIRED,
     TOOLS_UNAVAILABLE,
     UPDATE_KEY_REQUIRED,
     UPDATE_PERMISSIONS_INSTRUCTIONS,
     connect_page,
+    error_payload,
     manage_key_page,
     permissions_page,
+    permissions_payload,
     updated_page,
 )
 from fastmcp_apikey_oauth.permissions import (
@@ -50,7 +55,7 @@ from fastmcp_apikey_oauth.store import (
     RefreshTokenRecord,
     TokenStore,
 )
-from fastmcp_apikey_oauth.urls import redirect_is_allowed, resources_match, with_query
+from fastmcp_apikey_oauth.urls import redirect_host, redirect_is_allowed, resources_match, with_query
 
 ListTools = Callable[[], Awaitable[Sequence[object]] | Sequence[object]]
 
@@ -115,13 +120,14 @@ class RenderedConnect:
 
 @dataclass(frozen=True)
 class SubmitResult:
-    kind: Literal["redirect", "form", "message"]
+    kind: Literal["redirect", "form", "message", "json"]
     status_code: int
     html: str | None = None
     redirect_url: str | None = None
     csrf_token: str | None = None
     retry_after: int | None = None
     nonce: str | None = None
+    payload: dict[str, Any] | None = None
 
 
 class OAuthCore:
@@ -204,8 +210,8 @@ class OAuthCore:
             pending.csrf_token = secrets.token_urlsafe(32)
             await self.store.update_transaction(pending)
         assert pending.csrf_token is not None
+        nonce = secrets.token_urlsafe(16)
         if pending.pending_secret:
-            nonce = secrets.token_urlsafe(16)
             html = permissions_page(
                 tools=tools_from_payload(pending.discovered_tools),
                 csrf_token=pending.csrf_token,
@@ -221,9 +227,10 @@ class OAuthCore:
             csrf_token=pending.csrf_token,
             client_name=pending.client_name,
             redirect_uri=pending.redirect_uri,
+            nonce=nonce,
             two_step=self.tool_discovery_enabled,
         )
-        return RenderedConnect(html=html, csrf_token=pending.csrf_token)
+        return RenderedConnect(html=html, csrf_token=pending.csrf_token, nonce=nonce)
 
     async def submit_key(
         self,
@@ -234,32 +241,40 @@ class OAuthCore:
         cookie_csrf: str | None,
         client_ip: str,
         api_key_in_query: bool,
+        wants_json: bool = False,
     ) -> SubmitResult:
         """Accept a key from the POST body, or reject it without echoing the key."""
 
         if api_key_in_query:
             logger.info("rejected API key submitted in the query string")
-            return SubmitResult(kind="message", status_code=400, html=None)
+            return self._json_or_message(wants_json, SIGN_IN_EXPIRED, 400)
         pending = await self._pending_or_none(txn_id)
         if pending is None or not _csrf_matches(pending.csrf_token, form_csrf, cookie_csrf):
             logger.info("rejected connect submission")
-            return SubmitResult(kind="message", status_code=400, html=None)
+            return self._json_or_message(wants_json, SIGN_IN_EXPIRED, 400)
         retry = self._retry_after(client_ip)
         if retry is not None:
             logger.info("connect form rate limit reached")
+            if wants_json:
+                return SubmitResult(
+                    kind="json",
+                    status_code=429,
+                    retry_after=retry,
+                    payload=error_payload(RATE_LIMITED),
+                )
             return SubmitResult(kind="message", status_code=429, retry_after=retry)
         if not api_key:
             self._record_failure(client_ip)
-            return await self._reject_key(pending)
+            return await self._reject_key(pending, wants_json=wants_json)
         register_secret(api_key)
         try:
             await _invoke_validate_key(self.config.validate_key, api_key)
         except (InvalidApiKey, ValueError):
             logger.info("API key rejected")
             self._record_failure(client_ip)
-            return await self._reject_key(pending)
+            return await self._reject_key(pending, wants_json=wants_json)
         if self.tool_discovery_enabled:
-            return await self._begin_permissions(pending, api_key)
+            return await self._begin_permissions(pending, api_key, wants_json=wants_json)
         return await self._issue_code(pending, api_key, permissions=None)
 
     async def submit_permissions(
@@ -327,8 +342,8 @@ class OAuthCore:
             pending.csrf_token = secrets.token_urlsafe(32)
             await self.store.update_manage(pending)
         assert pending.csrf_token is not None
+        nonce = secrets.token_urlsafe(16)
         if pending.pending_secret:
-            nonce = secrets.token_urlsafe(16)
             tools = tools_from_payload(pending.discovered_tools)
             html = permissions_page(
                 tools=tools,
@@ -343,9 +358,10 @@ class OAuthCore:
         html = manage_key_page(
             txn_id=pending.txn_id,
             csrf_token=pending.csrf_token,
+            nonce=nonce,
             two_step=self.tool_discovery_enabled,
         )
-        return RenderedConnect(html=html, csrf_token=pending.csrf_token)
+        return RenderedConnect(html=html, csrf_token=pending.csrf_token, nonce=nonce)
 
     async def submit_manage_key(
         self,
@@ -357,19 +373,27 @@ class OAuthCore:
         cookie_csrf: str | None,
         client_ip: str,
         api_key_in_query: bool,
+        wants_json: bool = False,
     ) -> SubmitResult:
         """Keep the grant's key, or replace it after ``validate_key`` accepts the new one."""
 
         if api_key_in_query:
             logger.info("rejected API key submitted in the query string")
-            return SubmitResult(kind="message", status_code=400, html=None)
+            return self._json_or_message(wants_json, MANAGE_EXPIRED, 400)
         pending = await self._manage_or_none(txn_id)
         if pending is None or not _csrf_matches(pending.csrf_token, form_csrf, cookie_csrf):
             logger.info("rejected manage submission")
-            return SubmitResult(kind="message", status_code=400, html=None)
+            return self._json_or_message(wants_json, MANAGE_EXPIRED, 400)
         retry = self._retry_after(client_ip)
         if retry is not None:
             logger.info("manage form rate limit reached")
+            if wants_json:
+                return SubmitResult(
+                    kind="json",
+                    status_code=429,
+                    retry_after=retry,
+                    payload=error_payload(RATE_LIMITED),
+                )
             return SubmitResult(kind="message", status_code=429, retry_after=retry)
         submitted = api_key.strip() if isinstance(api_key, str) else ""
         if submitted:
@@ -379,17 +403,17 @@ class OAuthCore:
             except (InvalidApiKey, ValueError):
                 logger.info("API key rejected")
                 self._record_failure(client_ip)
-                return await self._reject_manage_key(pending)
+                return await self._reject_manage_key(pending, wants_json=wants_json)
             secret = self.box.encrypt(submitted.encode("utf-8"))
         elif keep_current and pending.current_secret:
             secret = pending.current_secret
         else:
-            return await self._reject_manage_key(pending, error=UPDATE_KEY_REQUIRED)
+            return await self._reject_manage_key(pending, error=UPDATE_KEY_REQUIRED, wants_json=wants_json)
         if self.tool_discovery_enabled:
-            return await self._begin_manage_permissions(pending, secret)
+            return await self._begin_manage_permissions(pending, secret, wants_json=wants_json)
         popped = await self.store.pop_manage(pending.txn_id)
         if popped is None:
-            return SubmitResult(kind="message", status_code=400, html=None)
+            return self._json_or_message(wants_json, MANAGE_EXPIRED, 400)
         await self._apply_manage(popped, secret=secret, permissions=None, replace_permissions=False)
         return SubmitResult(kind="form", status_code=200, html=updated_page())
 
@@ -882,39 +906,69 @@ class OAuthCore:
             return None
         return pending
 
-    async def _reject_key(self, pending: PendingAuthorization) -> SubmitResult:
+    async def _reject_key(self, pending: PendingAuthorization, *, wants_json: bool = False) -> SubmitResult:
         if pending.csrf_token is None:
             pending.csrf_token = secrets.token_urlsafe(32)
             await self.store.update_transaction(pending)
         assert pending.csrf_token is not None
+        if wants_json:
+            return SubmitResult(
+                kind="json",
+                status_code=400,
+                csrf_token=pending.csrf_token,
+                payload=error_payload(KEY_REJECTED),
+            )
+        nonce = secrets.token_urlsafe(16)
         html = connect_page(
             form=self.config.form,
             txn_id=pending.txn_id,
             csrf_token=pending.csrf_token,
             client_name=pending.client_name,
             redirect_uri=pending.redirect_uri,
+            nonce=nonce,
             error=KEY_REJECTED,
             two_step=self.tool_discovery_enabled,
         )
-        return SubmitResult(kind="form", status_code=401, html=html, csrf_token=pending.csrf_token)
+        return SubmitResult(kind="form", status_code=401, html=html, csrf_token=pending.csrf_token, nonce=nonce)
 
-    async def _begin_permissions(self, pending: PendingAuthorization, api_key: str) -> SubmitResult:
+    async def _begin_permissions(
+        self,
+        pending: PendingAuthorization,
+        api_key: str,
+        *,
+        wants_json: bool = False,
+    ) -> SubmitResult:
         try:
             discovered = await _invoke_list_tools(self.list_tools)
         except Exception:
             logger.info("tool listing failed")
             if pending.csrf_token is None:
                 pending.csrf_token = secrets.token_urlsafe(32)
+            if wants_json:
+                return SubmitResult(
+                    kind="json",
+                    status_code=400,
+                    csrf_token=pending.csrf_token,
+                    payload=error_payload(TOOLS_UNAVAILABLE),
+                )
+            nonce = secrets.token_urlsafe(16)
             html = connect_page(
                 form=self.config.form,
                 txn_id=pending.txn_id,
                 csrf_token=pending.csrf_token or "",
                 client_name=pending.client_name,
                 redirect_uri=pending.redirect_uri,
+                nonce=nonce,
                 error=TOOLS_UNAVAILABLE,
                 two_step=True,
             )
-            return SubmitResult(kind="form", status_code=502, html=html, csrf_token=pending.csrf_token)
+            return SubmitResult(
+                kind="form",
+                status_code=502,
+                html=html,
+                csrf_token=pending.csrf_token,
+                nonce=nonce,
+            )
         tools = normalize_tools(discovered)
         pending.pending_secret = self.box.encrypt(api_key.encode("utf-8"))
         pending.discovered_tools = tools_to_payload(tools)
@@ -922,6 +976,21 @@ class OAuthCore:
             pending.csrf_token = secrets.token_urlsafe(32)
         await self.store.update_transaction(pending)
         nonce = secrets.token_urlsafe(16)
+        if wants_json:
+            payload = permissions_payload(
+                tools=tools,
+                csrf_token=pending.csrf_token,
+                txn_id=pending.txn_id,
+                client_name=pending.client_name,
+                redirect_host=redirect_host(pending.redirect_uri),
+            )
+            return SubmitResult(
+                kind="json",
+                status_code=200,
+                csrf_token=pending.csrf_token,
+                nonce=nonce,
+                payload=payload,
+            )
         html = permissions_page(
             tools=tools,
             csrf_token=pending.csrf_token,
@@ -1038,20 +1107,41 @@ class OAuthCore:
         )
         await self.store.put_grant_update(pending.update_keys or (pending.grant_id,), update)
 
-    async def _begin_manage_permissions(self, pending: PendingManage, secret: str) -> SubmitResult:
+    async def _begin_manage_permissions(
+        self,
+        pending: PendingManage,
+        secret: str,
+        *,
+        wants_json: bool = False,
+    ) -> SubmitResult:
         try:
             discovered = await _invoke_list_tools(self.list_tools)
         except Exception:
             logger.info("tool listing failed")
             if pending.csrf_token is None:
                 pending.csrf_token = secrets.token_urlsafe(32)
+            if wants_json:
+                return SubmitResult(
+                    kind="json",
+                    status_code=400,
+                    csrf_token=pending.csrf_token,
+                    payload=error_payload(TOOLS_UNAVAILABLE),
+                )
+            nonce = secrets.token_urlsafe(16)
             html = manage_key_page(
                 txn_id=pending.txn_id,
                 csrf_token=pending.csrf_token or "",
+                nonce=nonce,
                 error=TOOLS_UNAVAILABLE,
                 two_step=True,
             )
-            return SubmitResult(kind="form", status_code=502, html=html, csrf_token=pending.csrf_token)
+            return SubmitResult(
+                kind="form",
+                status_code=502,
+                html=html,
+                csrf_token=pending.csrf_token,
+                nonce=nonce,
+            )
         tools = normalize_tools(discovered)
         pending.pending_secret = secret
         pending.discovered_tools = tools_to_payload(tools)
@@ -1060,29 +1150,66 @@ class OAuthCore:
         await self.store.update_manage(pending)
         assert pending.csrf_token is not None
         nonce = secrets.token_urlsafe(16)
+        policy = display_policy(ToolPermissionPolicy.from_dict(pending.tool_permissions), tools)
+        if wants_json:
+            payload = permissions_payload(
+                tools=tools,
+                csrf_token=pending.csrf_token,
+                policy=policy,
+                txn_id=pending.txn_id,
+                action="/manage",
+                instructions=UPDATE_PERMISSIONS_INSTRUCTIONS,
+            )
+            return SubmitResult(
+                kind="json",
+                status_code=200,
+                csrf_token=pending.csrf_token,
+                nonce=nonce,
+                payload=payload,
+            )
         html = permissions_page(
             tools=tools,
             csrf_token=pending.csrf_token,
             nonce=nonce,
             txn_id=pending.txn_id,
-            policy=display_policy(ToolPermissionPolicy.from_dict(pending.tool_permissions), tools),
+            policy=policy,
             instructions=UPDATE_PERMISSIONS_INSTRUCTIONS,
             action="/manage",
         )
         return SubmitResult(kind="form", status_code=200, html=html, csrf_token=pending.csrf_token, nonce=nonce)
 
-    async def _reject_manage_key(self, pending: PendingManage, error: str = KEY_REJECTED) -> SubmitResult:
+    async def _reject_manage_key(
+        self,
+        pending: PendingManage,
+        error: str = KEY_REJECTED,
+        *,
+        wants_json: bool = False,
+    ) -> SubmitResult:
         if pending.csrf_token is None:
             pending.csrf_token = secrets.token_urlsafe(32)
             await self.store.update_manage(pending)
         assert pending.csrf_token is not None
+        if wants_json:
+            return SubmitResult(
+                kind="json",
+                status_code=400,
+                csrf_token=pending.csrf_token,
+                payload=error_payload(error),
+            )
+        nonce = secrets.token_urlsafe(16)
         html = manage_key_page(
             txn_id=pending.txn_id,
             csrf_token=pending.csrf_token,
+            nonce=nonce,
             error=error,
             two_step=self.tool_discovery_enabled,
         )
-        return SubmitResult(kind="form", status_code=401, html=html, csrf_token=pending.csrf_token)
+        return SubmitResult(kind="form", status_code=401, html=html, csrf_token=pending.csrf_token, nonce=nonce)
+
+    def _json_or_message(self, wants_json: bool, message: str, status_code: int) -> SubmitResult:
+        if wants_json:
+            return SubmitResult(kind="json", status_code=status_code, payload=error_payload(message))
+        return SubmitResult(kind="message", status_code=status_code, html=None)
 
     async def _require_manage(self, txn_id: str | None) -> PendingManage:
         pending = await self._manage_or_none(txn_id)

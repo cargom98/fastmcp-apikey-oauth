@@ -6,6 +6,7 @@ The wrapper never writes to stdout. MCP stdio uses stdout for JSON-RPC frames.
 from __future__ import annotations
 
 import hmac
+import json
 import os
 import re
 import secrets
@@ -27,11 +28,14 @@ from fastmcp_apikey_oauth.form import (
     PROBE_FAILED,
     UPDATE_KEY_REQUIRED,
     UPDATE_PERMISSIONS_INSTRUCTIONS,
+    error_payload,
     message_page,
     permissions_page,
+    permissions_payload,
     security_headers,
     stdio_connect_page,
     stdio_connected_page,
+    wants_json_response,
 )
 from fastmcp_apikey_oauth.keychain import (
     KeychainUnavailable,
@@ -278,12 +282,13 @@ def prompt_for_stdio_connect(
         pending["discovered"] = discovered
         pending["tools"] = tools_to_payload(discovered)
 
-    def form_html(error: str | None = None) -> str:
+    def form_html(nonce: str, error: str | None = None) -> str:
         return stdio_connect_page(
             service_name=service_name,
             env_var=env_vars,
             command=command_text,
             csrf_token=csrf_token,
+            nonce=nonce,
             error=error,
             allow_keep=allow_keep,
             stored_env_vars=tuple(stored_secrets),
@@ -313,39 +318,47 @@ def prompt_for_stdio_connect(
             if parsed.path != "/connect":
                 self._send(404, message_page("Not found"))
                 return
+            nonce = secrets.token_urlsafe(16)
             if "api_key" in parse_qs(parsed.query, keep_blank_values=True):
-                self._send(400, form_html(KEY_REJECTED))
+                self._send(400, form_html(nonce, KEY_REJECTED), nonce=nonce)
                 return
             if pending.get("secrets"):
-                nonce = secrets.token_urlsafe(16)
                 self._send(200, permissions_html(nonce), csrf=True, nonce=nonce)
                 return
-            self._send(200, form_html(), csrf=True)
+            self._send(200, form_html(nonce), csrf=True, nonce=nonce)
 
         def do_POST(self) -> None:
             parsed = urlsplit(self.path)
+            wants_json = wants_json_response(self.headers.get("Accept"))
             if parsed.path != "/connect":
                 self._send(404, message_page("Not found"))
                 return
+            nonce = secrets.token_urlsafe(16)
             if "api_key" in parse_qs(parsed.query, keep_blank_values=True):
-                self._send(400, form_html(KEY_REJECTED))
+                self._reject_key(nonce, KEY_REJECTED, wants_json=wants_json)
                 return
             fields = self._read_form()
             if fields is None:
-                self._send(400, form_html(KEY_REJECTED))
+                self._reject_key(nonce, KEY_REJECTED, wants_json=wants_json)
                 return
             form_csrf = _first(fields.get("csrf_token"))
             cookie_csrf = _cookie_value(self.headers.get("Cookie"), CSRF_COOKIE)
             if not _csrf_ok(form_csrf, cookie_csrf, csrf_token):
-                self._send(400, form_html(KEY_REJECTED))
+                self._reject_key(nonce, KEY_REJECTED, wants_json=wants_json)
                 return
             step = _first(fields.get("step")) or "key"
             if step == "permissions":
                 self._save_permissions(fields)
                 return
-            self._accept_keys(fields)
+            self._accept_keys(fields, nonce=nonce, wants_json=wants_json)
 
-        def _accept_keys(self, fields: dict[str, list[str]]) -> None:
+        def _reject_key(self, nonce: str, message: str, *, wants_json: bool) -> None:
+            if wants_json:
+                self._send_json(400, error_payload(message), csrf=True, nonce=nonce)
+                return
+            self._send(400, form_html(nonce, message), csrf=True, nonce=nonce)
+
+        def _accept_keys(self, fields: dict[str, list[str]], *, nonce: str, wants_json: bool) -> None:
             collected: dict[str, str] = {}
             for index, name in enumerate(env_vars):
                 field_name = "api_key" if index == 0 else f"api_key__{name}"
@@ -361,25 +374,35 @@ def prompt_for_stdio_connect(
                     collected[name] = stored_secrets[name]
                     continue
                 message = UPDATE_KEY_REQUIRED if allow_keep else EMPTY_API_KEY
-                self._send(400, form_html(message), csrf=True)
+                self._reject_key(nonce, message, wants_json=wants_json)
                 return
             try:
                 tools = probe_stdio_tools(command, collected, stderr=stderr)
             except StdioProbeError:
                 eprint("stdio tool probe failed", stderr)
-                self._send(400, form_html(PROBE_FAILED), csrf=True)
+                self._reject_key(nonce, PROBE_FAILED, wants_json=wants_json)
                 return
             pending["secrets"] = collected
             pending["tools"] = tools_to_payload(tools)
             pending["discovered"] = tools
-            nonce = secrets.token_urlsafe(16)
+            if wants_json:
+                saved = existing_policy if isinstance(existing_policy, ToolPermissionPolicy) else None
+                payload = permissions_payload(
+                    tools=tools,
+                    csrf_token=csrf_token,
+                    policy=display_policy(saved, tools),
+                    instructions=UPDATE_PERMISSIONS_INSTRUCTIONS if saved is not None else None,
+                )
+                self._send_json(200, payload, csrf=True, nonce=nonce)
+                return
             self._send(200, permissions_html(nonce), csrf=True, nonce=nonce)
 
         def _save_permissions(self, fields: dict[str, list[str]]) -> None:
             stored = pending.get("secrets")
             tools = pending.get("discovered")
+            nonce = secrets.token_urlsafe(16)
             if not isinstance(stored, dict) or not isinstance(tools, list):
-                self._send(400, form_html(KEY_REJECTED), csrf=True)
+                self._send(400, form_html(nonce, KEY_REJECTED), csrf=True, nonce=nonce)
                 return
             discovered = [tool for tool in tools if isinstance(tool, ToolInfo)]
             selected = enabled_names_from_form(fields.get("tool"), discovered)
@@ -412,6 +435,28 @@ def prompt_for_stdio_connect(
             payload = html.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            for key, value in security_headers(nonce=nonce).items():
+                self.send_header(key, value)
+            if csrf:
+                self.send_header(
+                    "Set-Cookie",
+                    f"{CSRF_COOKIE}={csrf_token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600",
+                )
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def _send_json(
+            self,
+            status: int,
+            body: dict[str, Any],
+            *,
+            csrf: bool = False,
+            nonce: str | None = None,
+        ) -> None:
+            payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
             for key, value in security_headers(nonce=nonce).items():
                 self.send_header(key, value)

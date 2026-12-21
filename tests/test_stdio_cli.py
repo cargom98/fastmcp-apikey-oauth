@@ -142,9 +142,11 @@ def test_cache_miss_connect_csrf_and_store(memory_keyring: MemoryKeyring) -> Non
         assert page.headers["cache-control"] == "no-store"
         assert 'method="post"' in page.text
         assert 'type="password"' in page.text
-        assert "Service: demo" in page.text
+        assert "Service:" in page.text
+        assert "demo" in page.text
         assert "fake_mcp_stdio.py" in page.text
-        assert f"Environment variable: {ENV_VAR}" in page.text
+        assert "Environment variable:" in page.text
+        assert ENV_VAR in page.text
         assert STDIO_KEYCHAIN_NOTICE in page.text
         assert API_KEY not in page.text
         csrf = page.cookies["apikey_oauth_csrf"]
