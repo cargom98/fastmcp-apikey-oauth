@@ -4,20 +4,20 @@
   <img src="docs/logo.svg" width="72" height="72" alt="fastmcp-apikey-oauth logo">
 </p>
 
-Keep upstream API keys out of `mcp.json`. This package covers two MCP shapes: HTTP servers you write in Python, and any stdio server you launch from a client config.
+Keep upstream API keys out of `mcp.json`. This package covers three MCP shapes: HTTP servers you write in Python, any stdio server you launch from a client config, and a remote HTTP MCP server that accepts only a static API-key header.
 
 The visual docs page is [`docs/index.html`](docs/index.html). It is self-contained and also opens from a local `file://` URL. Package: [PyPI](https://pypi.org/project/fastmcp-apikey-oauth/). Source: [GitHub](https://github.com/cargom98/fastmcp-apikey-oauth).
 
-## Two ways to use `fastmcp-apikey-oauth`
+## Three ways to use `fastmcp-apikey-oauth`
 
-| | 1. In-process Python library | 2. Universal `stdio` CLI wrapper |
-| --- | --- | --- |
-| Use when | You are writing an HTTP MCP server in Python (`FastMCP` 4.x or official `mcp` SDK 2.x / 1.x) | The MCP server is already a stdio process: `npx`, `uvx`, `python -m`, Go, Rust, Docker, or any other command |
-| What the client stores | OAuth 2.1 access token (and refresh token when issued) | Nothing from this package. The wrapper reads the OS keyring and injects the key into the child environment |
-| What `mcp.json` holds | `"url"` only | `uvx fastmcp-apikey-oauth stdio ...` and the wrapped command. No API key |
-| Browser step | MCP OAuth 2.1 authorization-code + PKCE. `/connect` collects the API key | First run (or `--reset`) opens an ephemeral `http://127.0.0.1:<port>/connect` page. Later runs skip the browser |
-| Where the API key lives | Server token layer: Option B Fernet wrapping, or Option A encrypted store | OS keyring, encrypted by the operating system |
-| Protocol | MCP authorization 2026-07-28 on Streamable HTTP | Not MCP OAuth. stdio has no `Authorization` header |
+| | 1. In-process Python library | 2. Universal `stdio` CLI wrapper | 3. Remote HTTP `proxy` |
+| --- | --- | --- | --- |
+| Use when | You are writing an HTTP MCP server in Python (`FastMCP` 4.x or official `mcp` SDK 2.x / 1.x) | The MCP server is already a stdio process: `npx`, `uvx`, `python -m`, Go, Rust, Docker, or any other command | The MCP server is a remote Streamable HTTP endpoint that accepts only a static API-key header |
+| What the client stores | OAuth 2.1 access token (and refresh token when issued) | Nothing from this package. The wrapper reads the OS keyring and injects the key into the child environment | Nothing from this package. The proxy reads the OS keyring and adds the key as the configured request header |
+| What `mcp.json` holds | `"url"` only | `uvx fastmcp-apikey-oauth stdio ...` and the wrapped command. No API key | `uvx fastmcp-apikey-oauth proxy URL --header NAME`. No API key |
+| Browser step | MCP OAuth 2.1 authorization-code + PKCE. `/connect` collects the API key | First run (or `--reset`) opens an ephemeral `http://127.0.0.1:<port>/connect` page. Later runs skip the browser | Same loopback `/connect` page, deferred `initialize`, and in-client update tool as `stdio` |
+| Where the API key lives | Server token layer: Option B Fernet wrapping, or Option A encrypted store | OS keyring, encrypted by the operating system | OS keyring, encrypted by the operating system |
+| Protocol | MCP authorization 2026-07-28 on Streamable HTTP | Not MCP OAuth. stdio has no `Authorization` header | Not MCP OAuth. The local process is a stdio-to-HTTP proxy that adds the stored header |
 
 Install from PyPI:
 
@@ -25,9 +25,10 @@ Install from PyPI:
 pip install "fastmcp-apikey-oauth[fastmcp]"
 pip install "fastmcp-apikey-oauth[mcp]"
 uvx fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
+uvx fastmcp-apikey-oauth proxy https://mcp.example.com/mcp --header Authorization
 ```
 
-`0.10.0` is the version in this tree. Live installs resolve the latest published release.
+`0.11.0` is the version in this tree. Live installs resolve the latest published release.
 
 ## 1. In-process Python library (HTTP MCP servers)
 
@@ -91,11 +92,11 @@ The bearer token and the API key are different credentials. The server must not 
 
 Option B fits a single-user localhost process. Option A fits hosted or multi-user servers. Details: [Token storage](docs/spec/02-token-storage.md).
 
-### A library, not a proxy in front of someone else's MCP server
+### The in-process library, and the local proxy for someone else's HTTP server
 
-[MCP-Key2OAuth](https://github.com/t0saki/MCP-Key2OAuth) is a Cloudflare Worker in front of an MCP server that already expects a bearer key. This project is the opposite shape: you own the Python tools, and the upstream is an API-key HTTP API. The OAuth facade, the token store, and `get_api_key()` run in-process, on the auth hooks FastMCP and the official SDK already expose. There is no second hop and no separate service to deploy for a localhost server.
+[MCP-Key2OAuth](https://github.com/t0saki/MCP-Key2OAuth) is a Cloudflare Worker in front of an MCP server that already expects a bearer key. The in-process library is a different shape: you own the Python tools, and the upstream is an API-key HTTP API. The OAuth facade, the token store, and `get_api_key()` run in-process, on the auth hooks FastMCP and the official SDK already expose. There is no second hop and no separate service to deploy for a localhost server.
 
-Use the `stdio` wrapper when the MCP server is not yours. Use this library when you are writing the HTTP server.
+Use this library when you are writing the HTTP server. Use the `stdio` wrapper when the MCP server is a local command. Use the [`proxy` launcher](#3-remote-http-proxy) when the MCP server is a remote Streamable HTTP URL that accepts only a static API-key header.
 
 ### Usage
 
@@ -301,7 +302,7 @@ The command accepts top-level `mcpServers` (Cursor, Kiro, Claude Code, Windsurf,
 
 - Stdio servers with secret-like `env` names (`API_KEY`, `TOKEN`, `SECRET`, `PASSWORD`, and similar) are rewritten to `uvx fastmcp-apikey-oauth stdio --env-var VAR --service SERVER -- <original command>`. Non-secret env vars stay. `${env:...}`, `$VAR`, and empty values are ignored.
 - A server that already launches `fastmcp-apikey-oauth stdio` is reported as already clean when no leftover secret env vars remain.
-- HTTP servers with credential headers (`Authorization`, `X-API-Key`, `*-Token`, `*-Key`) are rewritten to the URL only. Protect a Python HTTP MCP server you control with `ApiKeyOAuthProvider`.
+- HTTP servers with credential headers (`Authorization`, `X-API-Key`, `*-Token`, `*-Key`) are rewritten to `uvx fastmcp-apikey-oauth proxy URL --header NAME --service SERVER`. `Authorization: Bearer ...` keeps the default Bearer prefix. A raw `Authorization` value adds `--raw-header`. If you own the Python HTTP server, you can use `ApiKeyOAuthProvider` instead and keep only the URL.
 - `--json` prints the suggested config. `--check` exits 1 when plaintext secrets are found.
 - Secret values are never printed. Diffs redact them as `<redacted>`.
 
@@ -352,6 +353,85 @@ The command accepts top-level `mcpServers` (Cursor, Kiro, Claude Code, Windsurf,
 
 The same launcher works with `python -m` or any other stdio command after `--`. A ready-made `npx` config is in [`examples/clients/stdio-npx-mcp.json`](examples/clients/stdio-npx-mcp.json).
 
+## 3. Remote HTTP `proxy`
+
+Use this when the MCP client would otherwise put a static API key in `headers` for a remote Streamable HTTP server. The client launches a local stdio process. That process collects the key once, stores it in the OS keyring, and adds it on every request to the remote URL.
+
+```bash
+uvx fastmcp-apikey-oauth proxy https://mcp.example.com/mcp --header Authorization
+uvx fastmcp-apikey-oauth proxy https://mcp.example.com/mcp --header X-API-Key
+```
+
+`--header` defaults to `Authorization`, and the value is sent as `Bearer <key>`. Any other header sends the raw key. Pass `--raw-header` to send `Authorization` without the `Bearer` prefix, or `--header-prefix Token` for a different prefix. `--service NAME` pins the keyring slug. The default slug comes from the remote host and path.
+
+HTTPS is required unless the host is `localhost`, `127.0.0.1`, or `[::1]`. Loopback HTTP is allowed for local testing. The URL must not include userinfo, a query string, or a fragment, so the key cannot ride in the URL. Redirects are not followed.
+
+The end-user flow matches `stdio`:
+
+- First run, or `--reset`, opens the ephemeral loopback `/connect` page and still answers MCP `initialize` immediately.
+- Until Save, `tools/list` exposes `connect_api_key`. Save stores the key and the Read/Write policy in the OS keychain, opens the remote session, and sends `notifications/tools/list_changed`.
+- After setup, `update_api_key_and_permissions` reopens `/connect` so the user can keep or replace the stored key and change permissions without reconnecting.
+- `tools/list` is filtered to the saved tools. Denied `tools/call` requests are rejected locally.
+- stdout stays JSON-RPC. Logs and the form URL go to stderr. The key is never printed and never passed as a CLI argument.
+
+```mermaid
+sequenceDiagram
+    participant IDE as IDE mcp.json
+    participant Proxy as fastmcp-apikey-oauth proxy
+    participant Browser
+    participant Keyring as OS keyring
+    participant Remote as Remote Streamable HTTP MCP
+
+    IDE->>Proxy: spawn stdio command, no API key
+    Proxy->>Keyring: lookup service:header:name
+    alt key missing or --reset
+        Proxy->>Browser: open /connect
+        IDE->>Proxy: initialize
+        Proxy-->>IDE: initialize result, setup tool connect_api_key
+        Browser->>Proxy: POST /connect (CSRF + key)
+        Proxy->>Keyring: store encrypted key
+        Proxy->>Remote: initialize with API-key header
+        Proxy-->>IDE: notifications/tools/list_changed
+        IDE->>Proxy: tools/list and tools/call
+        Proxy->>Remote: permitted JSON-RPC plus API-key header
+    else key already stored
+        Proxy->>Remote: Streamable HTTP with API-key header
+        IDE->>Proxy: MCP JSON-RPC on stdin/stdout
+    end
+```
+
+Proxy keys use username `{service}:header:{header}` under service `fastmcp-apikey-oauth`. That prefix keeps them apart from stdio entries named `{service}:{env_var}`.
+
+```bash
+fastmcp-apikey-oauth key status --header Authorization --service catalog
+fastmcp-apikey-oauth key delete --header Authorization --service catalog
+fastmcp-apikey-oauth key update --proxy https://mcp.example.com/mcp --header Authorization --service catalog
+fastmcp-apikey-oauth proxy https://mcp.example.com/mcp --header Authorization --reset
+```
+
+`key status` and `key delete` never print the key value.
+
+```json
+{
+  "mcpServers": {
+    "catalog": {
+      "command": "uvx",
+      "args": [
+        "fastmcp-apikey-oauth",
+        "proxy",
+        "https://mcp.example.com/mcp",
+        "--header",
+        "Authorization",
+        "--service",
+        "catalog"
+      ]
+    }
+  }
+}
+```
+
+A ready-made config is in [`examples/clients/proxy-http-mcp.json`](examples/clients/proxy-http-mcp.json).
+
 ## Client quickstart
 
 Any MCP client that implements authorization for remote HTTP servers needs the server URL. It discovers protected-resource metadata, the authorization server, and Dynamic Client Registration from the server. No API key goes in the config. Per-client files, redirect URIs, and unverified cells are in [Client compatibility](docs/client-compatibility.md).
@@ -388,7 +468,8 @@ Shared shape for clients that use `mcpServers` and a `url` field:
 - HTTPS is required for every non-loopback deployment.
 - Two storage modes: opaque tokens with an encrypted server-side store (Option A, per-session revocation), or a stateless Fernet token that wraps the key (Option B). Whoever holds the Fernet wrapping key can unwrap every token it sealed. Local HTTP servers keep that wrapping key in the OS keyring by default. Remote Option B deployments should pass `fernet_keys` and keep the wrapping key in KMS.
 - `/connect` and `/manage` keep a tight Content-Security-Policy, including a script nonce. The pages load no external fonts, scripts, or images. Secret fields are never prefilled.
-- The `stdio` launcher stores the key in the OS keyring and injects it only into the child environment. Wrapper output stays on stderr. HTTP wrapping keys use a separate `fernet:` keyring username so they do not collide with stdio API-key entries.
+- The `stdio` launcher stores the key in the OS keyring and injects it only into the child environment. The `proxy` launcher stores the key in the OS keyring and sends it only as the configured header to the remote MCP URL. Wrapper and proxy output stay on stderr. HTTP wrapping keys use a separate `fernet:` keyring username, and proxy keys use `header:`, so they do not collide with stdio API-key entries.
+- Non-loopback proxy URLs must use HTTPS. Loopback HTTP is allowed for local testing.
 - If the OS keyring is unavailable, HTTP servers fail closed unless `fernet_keys` is passed. The wrapping key is never written to a plaintext file and is never logged.
 - This removes the key from MCP config and from git. It does not give you a scoped upstream grant. If the upstream API already has OAuth, use that.
 

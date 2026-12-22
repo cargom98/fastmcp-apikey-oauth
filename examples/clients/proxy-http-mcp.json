@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "catalog": {
+      "command": "uvx",
+      "args": [
+        "fastmcp-apikey-oauth",
+        "proxy",
+        "https://mcp.example.com/mcp",
+        "--header",
+        "Authorization",
+        "--service",
+        "catalog"
+      ]
+    }
+  }
+}

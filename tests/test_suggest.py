@@ -262,12 +262,20 @@ def test_http_authorization_header_url_and_server_url(tmp_path: Path, capsys: py
     _assert_no_secrets(captured.out, captured.err)
     assert "Authorization" in captured.out
     assert "X-API-Key" in captured.out
-    assert "ApiKeyOAuthProvider" in captured.out
+    assert "fastmcp-apikey-oauth proxy" in captured.out
     report = analyze_mcp_file(path)
     catalog = report.suggested["mcpServers"]["catalog"]
     windsurf = report.suggested["mcpServers"]["windsurf"]
-    assert catalog == {"url": "http://127.0.0.1:8000/mcp", "headers": {"X-Request-Id": "abc"}}
-    assert windsurf == {"serverUrl": "http://127.0.0.1:8001/mcp"}
+    assert catalog["command"] == "uvx"
+    assert catalog["args"][:4] == ["fastmcp-apikey-oauth", "proxy", "http://127.0.0.1:8000/mcp", "--header"]
+    assert catalog["args"][4] == "Authorization"
+    assert catalog["headers"] == {"X-Request-Id": "abc"}
+    assert "url" not in catalog
+    assert windsurf["command"] == "uvx"
+    assert windsurf["args"][2] == "http://127.0.0.1:8001/mcp"
+    assert windsurf["args"][4] == "X-API-Key"
+    assert "serverUrl" not in windsurf
+    assert "headers" not in windsurf
 
 
 def test_http_placeholder_header_is_ignored() -> None:

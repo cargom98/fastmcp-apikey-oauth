@@ -59,9 +59,14 @@ E2E in this phase repeats the Phase 1 client list against Option A, and adds:
 - PyPI release of `fastmcp-apikey-oauth`, changelog, and CI: lint, unit tests, and the protocol-level generic client on every push. GUI E2E stays a scheduled or manually triggered job so CI does not depend on a desktop session.
 - Security policy and issue templates updated to match the shipped package.
 
+## Shipped after the original phases
+
+- Universal `stdio` wrapper with OS keyring storage, deferred `/connect`, tool permissions, and in-client `update_api_key_and_permissions`.
+- Local `proxy` for a remote Streamable HTTP MCP server that accepts only a static API-key header. The client launches the proxy over stdio. The key stays in the OS keyring and is added only as the configured request header. This is not MCP OAuth.
+
 ## Out of scope until a later spec says otherwise
 
-- stdio OAuth. MCP authorization still does not apply to stdio. The `stdio` launcher is a local keychain wrapper, not an authorization server on a pipe.
+- stdio OAuth. MCP authorization still does not apply to stdio. The `stdio` launcher is a local keychain wrapper, not an authorization server on a pipe. The `proxy` launcher is the same kind of local keychain helper for a remote HTTP server that does not offer MCP OAuth.
 - Form-mode elicitation for the API key.
 - Upstream OAuth proxying (use FastMCP `OAuthProxy`).
 - Claiming that a client encrypts tokens when its docs do not say so.

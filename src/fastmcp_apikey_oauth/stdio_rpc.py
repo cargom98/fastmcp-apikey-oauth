@@ -419,7 +419,7 @@ def _drain_stderr(stream: IO[bytes] | None, target: IO[str] | None) -> None:
         return
 
 
-def _stop_process(process: subprocess.Popen[bytes]) -> None:
+def _stop_process(process: Any) -> None:
     if process.poll() is not None:
         return
     try:
@@ -719,7 +719,7 @@ def _wait_for_form_submit(
 def _recover_failed_child_start(
     process: subprocess.Popen[bytes] | None,
     *,
-    child_box: dict[str, subprocess.Popen[bytes]],
+    child_box: dict[str, Any],
     state: _DeferredState,
     submitted: threading.Event,
     reset_connect: Callable[[], None] | None,
@@ -861,7 +861,13 @@ def _handle_setup_message(
         )
 
 
-def _spawn_piped_child(command: Sequence[str], secrets: Mapping[str, str]) -> subprocess.Popen[bytes]:
+def _spawn_piped_child(
+    command: Sequence[str],
+    secrets: Mapping[str, str],
+    spawn_child: Callable[[Sequence[str], Mapping[str, str]], Any] | None = None,
+) -> Any:
+    if spawn_child is not None:
+        return spawn_child(command, secrets)
     child_env = dict(os.environ)
     child_env.update(secrets)
     try:
@@ -988,6 +994,7 @@ def run_stdio_runtime(
     setup_pending: bool = False,
     client_stdin: IO[bytes] | None = None,
     client_stdout: IO[bytes] | None = None,
+    spawn_child: Callable[[Sequence[str], Mapping[str, str]], Any] | None = None,
 ) -> int:
     """Run setup or a live proxied child, including in-session credential updates."""
 
@@ -1009,7 +1016,7 @@ def run_stdio_runtime(
         for value in state.secrets.values():
             register_secret(str(value))
     stop = threading.Event()
-    child_box: dict[str, subprocess.Popen[bytes]] = {}
+    child_box: dict[str, Any] = {}
 
     def handle_local(message: dict[str, Any]) -> None:
         with state.lock:
@@ -1087,6 +1094,7 @@ def run_stdio_runtime(
                 child_box=child_box,
                 probe_timeout=probe_timeout,
                 initialize_params=None,
+                spawn_child=spawn_child,
             )
             if started is None:
                 _enter_recover(state, child_box, reset_connect=None)
@@ -1133,6 +1141,7 @@ def run_stdio_runtime(
                     probe_timeout=probe_timeout,
                     initialize_params=state.initialize_params,
                     force_initialize=True,
+                    spawn_child=spawn_child,
                 )
                 if started is None:
                     _recover_failed_setup_start(
@@ -1209,6 +1218,7 @@ def run_stdio_runtime(
                     initialize_params=state.initialize_params,
                     keep_existing=True,
                     force_initialize=True,
+                    spawn_child=spawn_child,
                 )
                 if started is None:
                     if restore_credentials is not None:
@@ -1335,16 +1345,17 @@ def _start_runtime_child(
     secrets: Mapping[str, str],
     *,
     state: _RuntimeState,
-    child_box: dict[str, subprocess.Popen[bytes]],
+    child_box: dict[str, Any],
     probe_timeout: float,
     initialize_params: dict[str, Any] | None,
     keep_existing: bool = False,
     force_initialize: bool = False,
-) -> tuple[subprocess.Popen[bytes], queue.Queue[dict[str, Any] | None], list[dict[str, Any]], _FrameWriter] | None:
+    spawn_child: Callable[[Sequence[str], Mapping[str, str]], Any] | None = None,
+) -> tuple[Any, queue.Queue[dict[str, Any] | None], list[dict[str, Any]], _FrameWriter] | None:
     previous = child_box.get("process") if keep_existing else None
-    process: subprocess.Popen[bytes] | None = None
+    process: Any | None = None
     try:
-        process = _spawn_piped_child(command, secrets)
+        process = _spawn_piped_child(command, secrets, spawn_child=spawn_child)
         if not keep_existing:
             child_box["process"] = process
         if process.stdin is None or process.stdout is None:
@@ -1388,7 +1399,7 @@ def _start_runtime_child(
 
 
 def _start_runtime_outbound(
-    process: subprocess.Popen[bytes],
+    process: Any,
     *,
     frames: queue.Queue[dict[str, Any] | None],
     held: list[dict[str, Any]],
@@ -1427,7 +1438,7 @@ def _start_runtime_outbound(
 
 
 def _activate_runtime_child(
-    process: subprocess.Popen[bytes],
+    process: Any,
     *,
     frames: queue.Queue[dict[str, Any] | None],
     held: list[dict[str, Any]],
@@ -1468,7 +1479,7 @@ def _activate_runtime_child(
 
 def _enter_recover(
     state: _RuntimeState,
-    child_box: dict[str, subprocess.Popen[bytes]],
+    child_box: dict[str, Any],
     *,
     reset_connect: Callable[[], None] | None,
 ) -> None:
@@ -1488,7 +1499,7 @@ def _enter_recover(
 
 def _recover_failed_setup_start(
     *,
-    child_box: dict[str, subprocess.Popen[bytes]],
+    child_box: dict[str, Any],
     state: _RuntimeState,
     submitted: threading.Event,
     reset_connect: Callable[[], None] | None,

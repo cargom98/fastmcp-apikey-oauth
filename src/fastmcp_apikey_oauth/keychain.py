@@ -1,7 +1,8 @@
 """OS keychain storage for stdio API keys and HTTP Fernet wrapping keys.
 
-Stdio API keys use username ``{service_name}:{env_var}``. HTTP wrapping keys
-use username ``fernet:{keyring_id or issuer}``. Both live under service
+Stdio API keys use username ``{service_name}:{env_var}``. Proxy API keys use
+username ``{service_name}:header:{header}``. HTTP wrapping keys use username
+``fernet:{keyring_id or issuer}``. All live under service
 ``fastmcp-apikey-oauth``. A missing backend is an error. This module never
 falls back to a plaintext file, and it never logs secret values.
 """
@@ -42,6 +43,16 @@ def credential_username(service_name: str, env_var: str) -> str:
     return f"{service_name}:{env_var}"
 
 
+def proxy_credential_username(service_name: str, header: str) -> str:
+    """Keychain username for one remote proxy service and HTTP header.
+
+    The ``header:`` prefix keeps these entries apart from stdio API-key
+    usernames, which use an environment variable name after the service slug.
+    """
+
+    return f"{service_name}:header:{header.lower()}"
+
+
 def wrapping_key_username(issuer: str, keyring_id: str | None = None) -> str:
     """Keychain username for one HTTP server's Fernet wrapping key.
 
@@ -72,6 +83,24 @@ def delete_api_key(service_name: str, env_var: str) -> bool:
     """Delete the stored key. Return ``True`` when an entry was removed."""
 
     return _delete_password(credential_username(service_name, env_var), unavailable=_UNAVAILABLE)
+
+
+def get_proxy_api_key(service_name: str, header: str) -> str | None:
+    """Return the stored proxy key, or ``None`` when this username has no entry."""
+
+    return _get_password(proxy_credential_username(service_name, header), unavailable=_UNAVAILABLE)
+
+
+def set_proxy_api_key(service_name: str, header: str, api_key: str) -> None:
+    """Store a proxy API key in the OS keychain. The value is not logged."""
+
+    _set_password(proxy_credential_username(service_name, header), api_key, unavailable=_UNAVAILABLE)
+
+
+def delete_proxy_api_key(service_name: str, header: str) -> bool:
+    """Delete the stored proxy key. Return ``True`` when an entry was removed."""
+
+    return _delete_password(proxy_credential_username(service_name, header), unavailable=_UNAVAILABLE)
 
 
 PERMISSIONS_USERNAME_SUFFIX = "__tool_permissions__"

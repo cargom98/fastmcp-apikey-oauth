@@ -2,6 +2,21 @@
 
 All notable changes to `fastmcp-apikey-oauth` are listed here. The package version in `pyproject.toml` matches `fastmcp_apikey_oauth.__version__`.
 
+## v0.11.0 — 2026-12-22
+
+A local stdio proxy can sit in front of a remote Streamable HTTP MCP server that accepts only a static API-key header. The key stays in the OS keyring and never goes in `mcp.json`.
+
+### Remote HTTP `proxy`
+
+- `fastmcp-apikey-oauth proxy URL [--header NAME] [--header-prefix PREFIX] [--raw-header] [--service NAME] [--reset] [--timeout SECONDS] [--probe-timeout SECONDS] [--no-browser]` launches over stdio. The client config holds that command and no API key.
+- Default header is `Authorization`, sent as `Bearer <key>`. Other headers such as `X-API-Key` send the raw key. `--raw-header` sends `Authorization` without a `Bearer` prefix. `--header-prefix` sets a different prefix.
+- First run, or `--reset`, reuses the stdio loopback `/connect` page, deferred `initialize`, `connect_api_key`, tool permissions, and `update_api_key_and_permissions`. Later runs skip the browser.
+- The proxy POSTs MCP JSON-RPC to the remote Streamable HTTP URL and adds the configured header. JSON and SSE responses are both accepted. Redirects are not followed.
+- HTTPS is required off loopback. HTTP is allowed on `localhost`, `127.0.0.1`, and `[::1]`. Userinfo, query strings, and fragments are refused.
+- The key is stored under service `fastmcp-apikey-oauth` and username `{service}:header:{header}`. `key status --header NAME --service NAME` and `key delete --header NAME --service NAME` never print the key. `key update --proxy URL` reopens `/connect` and exits.
+- `suggest` rewrites an HTTP `mcp.json` entry that still has a static credential header to the `proxy` command and drops the header value.
+- stdout stays JSON-RPC. The key is not written to disk, logs, stdout, URLs, or `mcp.json`.
+
 ## v0.10.0 — 2026-12-22
 
 After stdio setup, the MCP client can replace a stored API key or tool permissions without a terminal. A stored key is kept when it later fails or expires, and the user can replace it from the same session.
