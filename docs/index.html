@@ -352,7 +352,7 @@ mount_key_form(mcp, provider)</pre></div>
 
     <section id="stdio">
       <h2>Universal stdio CLI wrapper</h2>
-      <p>Wrap any stdio MCP server from <code>mcp.json</code>. The first run opens an ephemeral loopback <code>/connect</code> page and still answers MCP <code>initialize</code> immediately. Until Save, the client sees a temporary <code>connect_api_key</code> setup tool. Save stores the key in the OS keyring, starts the child, and notifies the client that the tool list changed.</p>
+      <p>Wrap any stdio MCP server from <code>mcp.json</code>. The first run opens an ephemeral loopback <code>/connect</code> page and still answers MCP <code>initialize</code> immediately. Until Save, the client sees a temporary <code>connect_api_key</code> setup tool. While the client stays connected, that page stays available after <code>--timeout</code>. Save stores the key in the OS keyring, starts the child, and notifies the client that the tool list changed. If that start fails, setup stays available so Save can be retried.</p>
       <div class="code"><button class="copy" type="button">Copy</button><pre>uvx fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp</pre></div>
 
       <figure class="figure">
@@ -504,7 +504,8 @@ attach_tool_permissions(mcp, provider)</pre></div>
 
     <section id="cli">
       <h2>CLI reference</h2>
-      <div class="code"><button class="copy" type="button">Copy</button><pre>fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY [--env-var OTHER_TOKEN] [--service NAME] [--reset] [--timeout 300] [--probe-timeout 30] [--no-browser] -- npx -y firecrawl-mcp
+      <div class="code"><button class="copy" type="button">Copy</button><pre>fastmcp-apikey-oauth --version
+fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY [--env-var OTHER_TOKEN] [--service NAME] [--reset] [--timeout 300] [--probe-timeout 30] [--no-browser] -- npx -y firecrawl-mcp
 fastmcp-apikey-oauth key status --env-var FIRECRAWL_API_KEY [--env-var OTHER_TOKEN] [--service NAME]
 fastmcp-apikey-oauth key delete --env-var FIRECRAWL_API_KEY [--env-var OTHER_TOKEN] [--service NAME]
 fastmcp-apikey-oauth key update --env-var FIRECRAWL_API_KEY [--env-var OTHER_TOKEN] [--service NAME] [--permissions-only] [--timeout 300] [--probe-timeout 30] [--no-browser] -- npx -y firecrawl-mcp
@@ -514,7 +515,8 @@ fastmcp-apikey-oauth suggest path/to/mcp.json [--json] [--check]</pre></div>
         <li>Repeat <code>--env-var</code> when the child process needs more than one secret. <code>key status</code> and <code>key delete</code> accept the same repeated flag.</li>
         <li><code>--reset</code> ignores a stored key and prompts again. When a permission policy is already stored, Step 2 starts with those choices checked.</li>
         <li><code>key update</code> saves a new key or a new permission policy, then exits. Leave a key blank to keep the stored one. <code>--permissions-only</code> opens Step 2 directly.</li>
-        <li><code>--timeout</code> is how long the browser form may stay open. <code>--probe-timeout</code> is how long the wrapped command may take to start and list tools.</li>
+        <li><code>--timeout</code> bounds how long <code>/connect</code> stays open after the MCP client disconnects. While the client is connected, the form stays available past that limit. <code>--probe-timeout</code> is how long the wrapped command may take to start and list tools.</li>
+        <li><code>--version</code> / <code>-V</code> prints the package version.</li>
         <li><code>--no-browser</code> prints the form URL on stderr.</li>
         <li><code>key status</code> prints whether each key is stored and which tool names are allowed. It never prints a key value. <code>key delete</code> removes the keys and the permission policy.</li>
         <li><code>suggest</code> inspects <code>mcpServers</code> or <code>servers</code> configs and prints a read-only rewrite that removes plaintext API keys from <code>env</code> and <code>headers</code>. It never prints secret values. <code>--json</code> prints the suggested config. <code>--check</code> exits 1 when plaintext secrets are found.</li>

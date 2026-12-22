@@ -162,6 +162,180 @@ def test_early_stdin_eof_keeps_connect_and_persists_without_child(tmp_path: Path
         _stop(process)
 
 
+def test_form_timeout_while_client_connected_still_launches_on_late_save(tmp_path: Path) -> None:
+    process, url = _start_deferred(tmp_path, timeout=1.0)
+    try:
+        _handshake(process)
+        time.sleep(1.4)
+        assert process.poll() is None
+        with httpx.Client(timeout=5) as client:
+            page = client.get(url)
+            assert page.status_code == 200
+            assert API_KEY not in page.text
+        _send(
+            process,
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "connect_api_key", "arguments": {}}},
+        )
+        called = _read_rpc(process, timeout=2)
+        text = called["result"]["content"][0]["text"]
+        assert url in text
+        assert API_KEY not in text
+        _submit_connect(url, enabled=["lookup_item"])
+        changed = _read_rpc(process, timeout=8)
+        assert changed == {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+        _send(process, {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})
+        real = _read_until_id(process, 3, timeout=5)
+        names = [tool["name"] for tool in real["result"]["tools"]]
+        assert names == ["lookup_item"]
+        stored = json.loads((tmp_path / "keyring.json").read_text(encoding="utf-8"))
+        assert stored[f"{KEYRING_SERVICE}\0{_username()}"] == API_KEY
+        assert API_KEY not in json.dumps([called, changed, real])
+    finally:
+        _stop(process)
+
+
+def test_early_client_eof_still_honors_timeout_and_exits(tmp_path: Path) -> None:
+    process, url = _start_deferred(tmp_path, timeout=1.0)
+    try:
+        _handshake(process)
+        assert process.stdin is not None
+        process.stdin.close()
+        process.stdin = None
+        time.sleep(0.2)
+        assert process.poll() is None
+        with httpx.Client(timeout=5) as client:
+            page = client.get(url)
+            assert page.status_code == 200
+        deadline = time.time() + 5
+        while time.time() < deadline and process.poll() is None:
+            time.sleep(0.05)
+        assert process.poll() is not None
+        assert process.returncode == 1
+        stderr = b"" if process.stderr is None else process.stderr.read()
+        assert b"Timed out after" in stderr
+        assert API_KEY not in stderr.decode()
+        stdout = b"" if process.stdout is None else process.stdout.read()
+        assert API_KEY not in stdout.decode()
+        for line in stdout.decode().splitlines():
+            if line.strip():
+                json.loads(line)
+        with pytest.raises(httpx.HTTPError):
+            httpx.get(url, timeout=0.4)
+    finally:
+        _stop(process)
+
+
+def test_child_start_timeout_after_save_stays_in_setup_and_retries(tmp_path: Path) -> None:
+    count_file = tmp_path / "starts.txt"
+    pid_file = tmp_path / "child.pid"
+    process, url = _start_deferred(
+        tmp_path,
+        timeout=8,
+        probe_timeout=0.6,
+        extra_env={
+            "FAKE_MCP_START_COUNT_FILE": str(count_file),
+            "FAKE_MCP_HANG_STARTS": "2",
+            "FAKE_MCP_PID_FILE": str(pid_file),
+        },
+    )
+    try:
+        _handshake(process)
+        _submit_connect(url, enabled=["lookup_item"])
+        _wait_for_start_count(count_file, 2, timeout=4)
+        failed_pid = _wait_for_pid(pid_file, timeout=4)
+        deadline = time.time() + 6
+        recovered = False
+        while time.time() < deadline:
+            _send(
+                process,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "connect_api_key", "arguments": {}},
+                },
+            )
+            called = _read_until_id(process, 2, timeout=2)
+            text = called["result"]["content"][0]["text"]
+            if "failed or timed out" in text:
+                recovered = True
+                assert url in text
+                assert API_KEY not in text
+                break
+            time.sleep(0.1)
+        assert recovered
+        assert process.poll() is None
+        dead_deadline = time.time() + 3
+        while time.time() < dead_deadline and _pid_running(failed_pid):
+            time.sleep(0.05)
+        assert not _pid_running(failed_pid)
+        with httpx.Client(timeout=5) as client:
+            page = client.get(url)
+            assert page.status_code == 200
+            assert API_KEY not in page.text
+        _send(process, {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})
+        listed = _read_until_id(process, 3, timeout=3)
+        assert listed["result"]["tools"][0]["name"] == "connect_api_key"
+        _submit_connect(url, enabled=["lookup_item"])
+        changed = _read_until_method(process, "notifications/tools/list_changed", timeout=8)
+        assert changed["method"] == "notifications/tools/list_changed"
+        _send(process, {"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}})
+        real = _read_until_id(process, 4, timeout=5)
+        names = [tool["name"] for tool in real["result"]["tools"]]
+        assert names == ["lookup_item"]
+        stored = json.loads((tmp_path / "keyring.json").read_text(encoding="utf-8"))
+        assert stored[f"{KEYRING_SERVICE}\0{_username()}"] == API_KEY
+        assert API_KEY not in json.dumps([called, listed, changed, real])
+    finally:
+        _stop(process)
+
+
+def test_child_start_error_after_save_stays_in_setup_and_retries(tmp_path: Path) -> None:
+    count_file = tmp_path / "starts.txt"
+    process, url = _start_deferred(
+        tmp_path,
+        timeout=8,
+        extra_env={
+            "FAKE_MCP_START_COUNT_FILE": str(count_file),
+            "FAKE_MCP_FAIL_STARTS": "2",
+        },
+    )
+    try:
+        _handshake(process)
+        _submit_connect(url, enabled=["lookup_item"])
+        deadline = time.time() + 6
+        recovered = False
+        called: dict[str, Any] = {}
+        while time.time() < deadline:
+            _send(
+                process,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "connect_api_key", "arguments": {}},
+                },
+            )
+            called = _read_until_id(process, 2, timeout=2)
+            text = called["result"]["content"][0]["text"]
+            if "failed or timed out" in text:
+                recovered = True
+                assert url in text
+                break
+            time.sleep(0.1)
+        assert recovered
+        assert process.poll() is None
+        _submit_connect(url, enabled=["lookup_item"])
+        changed = _read_until_method(process, "notifications/tools/list_changed", timeout=8)
+        assert changed == {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+        _send(process, {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})
+        real = _read_until_id(process, 3, timeout=5)
+        assert [tool["name"] for tool in real["result"]["tools"]] == ["lookup_item"]
+        assert API_KEY not in json.dumps([called, changed, real])
+    finally:
+        _stop(process)
+
+
 def test_fast_path_skips_connect_when_key_and_policy_are_stored(tmp_path: Path) -> None:
     keyring_file = tmp_path / "keyring.json"
     _seed_file_keyring(keyring_file, API_KEY)
@@ -359,28 +533,32 @@ def test_probe_timeout_passthrough_allows_slow_start(tmp_path: Path) -> None:
 def _start_deferred(
     tmp_path: Path,
     extra_env: dict[str, str] | None = None,
+    timeout: float = 20,
+    probe_timeout: float | None = None,
 ) -> tuple[subprocess.Popen[bytes], str]:
     keyring_file = tmp_path / "keyring.json"
     keyring_file.write_text("{}", encoding="utf-8")
     env = _subprocess_env(keyring_file)
     if extra_env:
         env.update(extra_env)
+    command = [
+        sys.executable,
+        "-m",
+        "fastmcp_apikey_oauth.cli",
+        "stdio",
+        "--env-var",
+        ENV_VAR,
+        "--service",
+        SERVICE,
+        "--no-browser",
+        "--timeout",
+        str(timeout),
+    ]
+    if probe_timeout is not None:
+        command.extend(["--probe-timeout", str(probe_timeout)])
+    command.extend(["--", *_fake_mcp_command()])
     process = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "fastmcp_apikey_oauth.cli",
-            "stdio",
-            "--env-var",
-            ENV_VAR,
-            "--service",
-            SERVICE,
-            "--no-browser",
-            "--timeout",
-            "20",
-            "--",
-            *_fake_mcp_command(),
-        ],
+        command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -447,6 +625,37 @@ def _read_until_id(process: subprocess.Popen[bytes], msg_id: int, timeout: float
         if message.get("id") == msg_id:
             return message
     raise AssertionError(f"did not receive JSON-RPC id {msg_id}")
+
+
+def _read_until_method(process: subprocess.Popen[bytes], method: str, timeout: float) -> dict[str, Any]:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        message = _read_rpc(process, timeout=max(0.1, deadline - time.time()))
+        if message.get("method") == method:
+            return message
+    raise AssertionError(f"did not receive JSON-RPC method {method}")
+
+
+def _wait_for_start_count(count_file: Path, expected: int, timeout: float) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if count_file.exists():
+            text = count_file.read_text(encoding="utf-8").strip()
+            if text.isdigit() and int(text) >= expected:
+                return
+        time.sleep(0.05)
+    raise AssertionError(f"child start count did not reach {expected}")
+
+
+def _wait_for_pid(pid_file: Path, timeout: float) -> int:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if pid_file.exists():
+            text = pid_file.read_text(encoding="utf-8").strip()
+            if text:
+                return int(text)
+        time.sleep(0.05)
+    raise AssertionError("child pid file was not written")
 
 
 def _submit_connect(url: str, *, enabled: list[str]) -> None:

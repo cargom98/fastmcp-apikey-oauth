@@ -2,6 +2,20 @@
 
 All notable changes to `fastmcp-apikey-oauth` are listed here. The package version in `pyproject.toml` matches `fastmcp_apikey_oauth.__version__`.
 
+## v0.9.0 — 2026-12-22
+
+stdio setup stays available after `--timeout` while the MCP client is still connected, a failed child start after Save returns to `/connect`, and the CLI prints its version.
+
+### stdio timeout recovery
+
+- While the MCP client stdin pipe is open, `fastmcp-apikey-oauth stdio` keeps `/connect` up after `--timeout`. Calling `connect_api_key` still returns the local URL and reopens the browser unless `--no-browser` is set. Saving keys and permissions after that timeout stores them in the OS keychain, starts the wrapped server, and sends `notifications/tools/list_changed`.
+- If the client closes stdin before Save, `/connect` stays up for `--timeout` seconds from disconnect so the user can still store the key for the next launch. The wrapper then exits when the form is saved or that wait expires.
+- If the wrapped server times out or fails to start after Save, the wrapper stops that child, logs a redacted error on stderr, and returns to setup mode. `connect_api_key` then reports that the previous start failed or timed out and includes the `/connect` URL. A later Save starts the child again and hot-swaps on success.
+
+### `--version`
+
+`fastmcp-apikey-oauth --version` and `-V` print `fastmcp-apikey-oauth` and the package version, then exit 0. `stdio` stdout stays reserved for JSON-RPC frames.
+
 ## v0.8.0 — 2026-12-21
 
 The `/connect` and `/manage` pages use a self-contained dark theme, an inline SVG logo, secret-field visibility toggles, and an in-place Step 1 probe.

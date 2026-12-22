@@ -17,6 +17,7 @@ from keyring.backend import KeyringBackend
 from keyring.backends.fail import Keyring as FailKeyring
 from keyring.errors import PasswordDeleteError
 
+from fastmcp_apikey_oauth import __version__
 from fastmcp_apikey_oauth.cli import main
 from fastmcp_apikey_oauth.form import PROBE_FAILED, STDIO_CONNECTED, STDIO_KEYCHAIN_NOTICE
 from fastmcp_apikey_oauth.keychain import KEYRING_SERVICE, credential_username, permissions_username
@@ -74,6 +75,33 @@ def _store(backend: MemoryKeyring, value: str = API_KEY, service: str = SERVICE)
 def _child_env_printer(exit_code: int = 0) -> list[str]:
     code = f"import os,sys;sys.stdout.write(os.environ[{ENV_VAR!r}]);sys.stdout.flush();raise SystemExit({exit_code})"
     return [sys.executable, "-c", code]
+
+
+def test_cli_version_flags_print_package_version(capsys: pytest.CaptureFixture[str]) -> None:
+    for flag in ("--version", "-V"):
+        with pytest.raises(SystemExit) as exited:
+            main([flag])
+        captured = capsys.readouterr()
+        assert exited.value.code == 0
+        assert captured.out.strip() == f"fastmcp-apikey-oauth {__version__}"
+        assert captured.err == ""
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "fastmcp_apikey_oauth.cli", "--version"],
+        check=False,
+        capture_output=True,
+        cwd=Path.cwd(),
+    )
+    assert completed.returncode == 0
+    assert completed.stdout.decode().strip() == f"fastmcp-apikey-oauth {__version__}"
+    short = subprocess.run(
+        [sys.executable, "-m", "fastmcp_apikey_oauth.cli", "-V"],
+        check=False,
+        capture_output=True,
+        cwd=Path.cwd(),
+    )
+    assert short.returncode == 0
+    assert short.stdout.decode().strip() == f"fastmcp-apikey-oauth {__version__}"
 
 
 def test_command_slug_is_deterministic() -> None:

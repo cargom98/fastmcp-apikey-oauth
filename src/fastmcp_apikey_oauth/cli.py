@@ -10,6 +10,7 @@ import argparse
 import sys
 from collections.abc import Sequence
 
+from fastmcp_apikey_oauth import __version__
 from fastmcp_apikey_oauth.keychain import (
     KeychainUnavailable,
     delete_api_key,
@@ -68,6 +69,12 @@ def _parser() -> argparse.ArgumentParser:
         prog="fastmcp-apikey-oauth",
         description="Collect an API key in the browser and keep it out of mcp.json.",
     )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     stdio = sub.add_parser(
@@ -83,7 +90,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     stdio.add_argument("--service", help="Keychain service slug. Defaults to a slug of the wrapped command.")
     stdio.add_argument("--reset", action="store_true", help="Ignore a stored key and prompt again.")
-    stdio.add_argument("--timeout", type=float, default=300.0, help="Seconds to wait for the browser form.")
+    stdio.add_argument(
+        "--timeout",
+        type=float,
+        default=300.0,
+        help=(
+            "Seconds to wait for the browser form after the MCP client disconnects. "
+            "While the client stays connected, /connect remains available past this limit."
+        ),
+    )
     stdio.add_argument(
         "--probe-timeout",
         type=float,

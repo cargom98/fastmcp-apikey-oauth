@@ -419,13 +419,17 @@ def run_deferred_stdio_connect(
     open_browser: bool,
     probe_timeout: float = _PROBE_TIMEOUT,
     reopen_connect: Callable[[], None] | None = None,
+    reset_connect: Callable[[], None] | None = None,
+    close_connect: Callable[[], None] | None = None,
     client_stdin: IO[bytes] | None = None,
     client_stdout: IO[bytes] | None = None,
 ) -> int:
     """Answer MCP setup RPCs while ``/connect`` is pending, then hot-swap to the child.
 
+    While the MCP client stdin pipe stays open, ``timeout`` does not end setup.
     If the client closes stdin before the form is submitted, this keeps waiting
-    until submit or ``timeout`` and returns without spawning a long-lived child.
+    until submit or ``timeout`` from disconnect and returns without spawning a
+    long-lived child. A failed child start after Save returns to setup mode.
     """
 
     if not command:
@@ -454,12 +458,15 @@ def run_deferred_stdio_connect(
                 message = reader.read()
                 if message is None:
                     state.client_eof.set()
-                    child = child_box.get("process")
-                    if child is not None and child.stdin is not None:
-                        try:
-                            child.stdin.close()
-                        except Exception:
-                            pass
+                    with state.lock:
+                        mode = state.mode
+                    if mode == "proxy":
+                        child = child_box.get("process")
+                        if child is not None and child.stdin is not None:
+                            try:
+                                child.stdin.close()
+                            except Exception:
+                                pass
                     return
                 with state.lock:
                     mode = state.mode
@@ -479,56 +486,118 @@ def run_deferred_stdio_connect(
 
     inbound = threading.Thread(target=pump_client, name="stdio-deferred-in", daemon=True)
     inbound.start()
-    deadline = time.monotonic() + timeout
-    while not submitted.is_set():
-        if time.monotonic() >= deadline:
-            stop.set()
-            raise StdioProbeError(f"Timed out after {timeout:g} seconds waiting for the API key form")
-        submitted.wait(timeout=0.1)
-    if state.client_eof.is_set():
-        stop.set()
-        inbound.join(timeout=2)
-        return 0
-
-    secrets, policy = load_credentials()
-    for value in secrets.values():
-        register_secret(str(value))
-    with state.lock:
-        state.mode = "switching"
-        state.policy = policy
-
-    process = _spawn_piped_child(command, secrets)
-    child_box["process"] = process
-    assert process.stdin is not None
-    assert process.stdout is not None
-    stderr_thread = threading.Thread(
-        target=_drain_stderr,
-        args=(process.stderr, None),
-        name="stdio-deferred-stderr",
-        daemon=True,
-    )
-    stderr_thread.start()
-    frames: queue.Queue[dict[str, Any] | None] = queue.Queue()
-    reader_thread = threading.Thread(
-        target=_enqueue_frames,
-        args=(process.stdout, frames),
-        name="stdio-deferred-stdout",
-        daemon=True,
-    )
-    reader_thread.start()
-    child_writer = _FrameWriter(process.stdin)
     try:
-        held = _initialize_child(
-            child_writer,
-            frames,
-            state.initialize_params,
-            time.monotonic() + max(probe_timeout, 1.0),
-        )
-    except Exception:
-        _stop_process(process)
-        stop.set()
-        raise
+        while True:
+            submitted_ok = _wait_for_form_submit(submitted, state.client_eof, timeout)
+            if not submitted_ok:
+                stop.set()
+                raise StdioProbeError(f"Timed out after {timeout:g} seconds waiting for the API key form")
+            if state.client_eof.is_set():
+                stop.set()
+                inbound.join(timeout=2)
+                return 0
 
+            secrets, policy = load_credentials()
+            for value in secrets.values():
+                register_secret(str(value))
+            with state.lock:
+                state.mode = "switching"
+                state.policy = policy
+
+            process: subprocess.Popen[bytes] | None = None
+            frames: queue.Queue[dict[str, Any] | None] = queue.Queue()
+            child_writer: _FrameWriter | None = None
+            held: list[dict[str, Any]] = []
+            try:
+                process = _spawn_piped_child(command, secrets)
+                child_box["process"] = process
+                if process.stdin is None or process.stdout is None:
+                    raise StdioProbeError("The MCP server could not be started or did not list tools")
+                stderr_thread = threading.Thread(
+                    target=_drain_stderr,
+                    args=(process.stderr, None),
+                    name="stdio-deferred-stderr",
+                    daemon=True,
+                )
+                stderr_thread.start()
+                reader_thread = threading.Thread(
+                    target=_enqueue_frames,
+                    args=(process.stdout, frames),
+                    name="stdio-deferred-stdout",
+                    daemon=True,
+                )
+                reader_thread.start()
+                child_writer = _FrameWriter(process.stdin)
+                held = _initialize_child(
+                    child_writer,
+                    frames,
+                    state.initialize_params,
+                    time.monotonic() + max(probe_timeout, 1.0),
+                )
+            except (StdioProbeError, OSError) as exc:
+                _recover_failed_child_start(
+                    process,
+                    child_box=child_box,
+                    state=state,
+                    submitted=submitted,
+                    reset_connect=reset_connect,
+                    handle_setup=handle_setup,
+                    error=exc,
+                )
+                if state.client_eof.is_set():
+                    stop.set()
+                    inbound.join(timeout=2)
+                    return 0
+                continue
+
+            assert process is not None
+            assert child_writer is not None
+            if close_connect is not None:
+                threading.Thread(target=close_connect, name="stdio-connect-close", daemon=True).start()
+            return _run_deferred_proxy(
+                process,
+                frames=frames,
+                held=held,
+                child_writer=child_writer,
+                policy=policy,
+                state=state,
+                client_writer=client_writer,
+                stop=stop,
+                inbound=inbound,
+            )
+    finally:
+        stop.set()
+        leftover = child_box.get("process")
+        if leftover is not None:
+            _stop_process(leftover)
+        inbound.join(timeout=2)
+
+
+class _DeferredState:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.mode = "setup"
+        self.queued: list[dict[str, Any]] = []
+        self.list_ids: set[Any] = set()
+        self.client_eof = threading.Event()
+        self.initialize_params: dict[str, Any] | None = None
+        self.child_writer: _FrameWriter | None = None
+        self.policy: ToolPermissionPolicy | None = None
+        self.start_failed = False
+
+
+def _run_deferred_proxy(
+    process: subprocess.Popen[bytes],
+    *,
+    frames: queue.Queue[dict[str, Any] | None],
+    held: list[dict[str, Any]],
+    child_writer: _FrameWriter,
+    policy: ToolPermissionPolicy,
+    state: _DeferredState,
+    client_writer: _FrameWriter,
+    stop: threading.Event,
+    inbound: threading.Thread,
+) -> int:
     def pump_child() -> None:
         try:
             for held_message in held:
@@ -594,16 +663,70 @@ def run_deferred_stdio_connect(
     return returncode
 
 
-class _DeferredState:
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.mode = "setup"
-        self.queued: list[dict[str, Any]] = []
-        self.list_ids: set[Any] = set()
-        self.client_eof = threading.Event()
-        self.initialize_params: dict[str, Any] | None = None
-        self.child_writer: _FrameWriter | None = None
-        self.policy: ToolPermissionPolicy | None = None
+def _wait_for_form_submit(
+    submitted: threading.Event,
+    client_eof: threading.Event,
+    timeout: float,
+) -> bool:
+    """Wait for Save. After client EOF, bound the wait by ``timeout``.
+
+    While stdin is still open the form stays available past ``timeout``.
+    Returns False only when the client has disconnected and the bounded wait expires.
+    """
+
+    eof_deadline: float | None = None
+    noted_timeout = False
+    connected_deadline = time.monotonic() + timeout
+    while not submitted.is_set():
+        if client_eof.is_set():
+            if eof_deadline is None:
+                eof_deadline = time.monotonic() + timeout
+            remaining = eof_deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            submitted.wait(timeout=min(remaining, 0.1))
+            continue
+        if not noted_timeout and time.monotonic() >= connected_deadline:
+            noted_timeout = True
+            _log_stderr("Form timeout elapsed; still waiting for /connect because the MCP client is connected")
+        submitted.wait(timeout=0.1)
+    return True
+
+
+def _recover_failed_child_start(
+    process: subprocess.Popen[bytes] | None,
+    *,
+    child_box: dict[str, subprocess.Popen[bytes]],
+    state: _DeferredState,
+    submitted: threading.Event,
+    reset_connect: Callable[[], None] | None,
+    handle_setup: Callable[[dict[str, Any]], None],
+    error: BaseException,
+) -> None:
+    if process is not None:
+        _stop_process(process)
+    child_box.pop("process", None)
+    if isinstance(error, StdioProbeTimeout):
+        _log_stderr("stdio child start timed out")
+    else:
+        _log_stderr("stdio child failed to start")
+    with state.lock:
+        state.mode = "setup"
+        state.child_writer = None
+        state.policy = None
+        state.start_failed = True
+        queued = list(state.queued)
+        state.queued.clear()
+    submitted.clear()
+    if reset_connect is not None:
+        reset_connect()
+    for message in queued:
+        handle_setup(message)
+
+
+def _log_stderr(message: str) -> None:
+    sys.stderr.write(scrub(message) + "\n")
+    sys.stderr.flush()
 
 
 def _handle_setup_message(
@@ -664,6 +787,11 @@ def _handle_setup_message(
             if open_browser:
                 if reopen_connect is not None:
                     reopen_connect()
+            pending = (
+                "The previous MCP server start failed or timed out. API key setup is pending. "
+                if saved_initialize.start_failed
+                else "API key setup is pending. "
+            )
             writer.send(
                 {
                     "jsonrpc": "2.0",
@@ -673,7 +801,7 @@ def _handle_setup_message(
                             {
                                 "type": "text",
                                 "text": (
-                                    "API key setup is pending. Open this local URL to enter the key "
+                                    f"{pending}Open this local URL to enter the key "
                                     f"and choose tool permissions: {connect_url}"
                                 ),
                             }
@@ -793,7 +921,10 @@ def _forward_client_message(
     if method == "tools/list" and msg_id is not None:
         with lock:
             list_ids.add(_id_key(msg_id))
-    child_writer.send(message)
+    try:
+        child_writer.send(message)
+    except (BrokenPipeError, ValueError, OSError):
+        return
 
 
 def _emit_child_message(
