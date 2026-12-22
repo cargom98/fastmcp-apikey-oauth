@@ -2,6 +2,14 @@
 
 All notable changes to `fastmcp-apikey-oauth` are listed here. The package version in `pyproject.toml` matches `fastmcp_apikey_oauth.__version__`.
 
+## Unreleased
+
+### Persistent token store
+
+- `SqliteTokenStore` persists Option A grants, refresh tokens, the `jti` denylist, manage transactions, and dynamically registered clients. `MemoryStore` remains the default, so a local process still drops that state on restart unless a store is configured.
+- Every SQLite row payload is Fernet ciphertext under the provider's `fernet_keys`. The wrapping key is not written next to the database. The database file is mode `0600`.
+- `take_*` stays compare-and-delete. A revoked Option A grant stays revoked after the process reopens the same database.
+
 ## v0.11.0 — 2026-12-22
 
 A local stdio proxy can sit in front of a remote Streamable HTTP MCP server that accepts only a static API-key header. The key stays in the OS keyring and never goes in `mcp.json`.

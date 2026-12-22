@@ -192,6 +192,7 @@ class MemoryStore:
     _grant_hashes: dict[str, set[bytes]] = field(default_factory=dict)
     _manage: dict[str, PendingManage] = field(default_factory=dict)
     _grant_updates: dict[str, GrantCredentialUpdate] = field(default_factory=dict)
+    _clients: dict[str, str] = field(default_factory=dict)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def put_transaction(self, txn: PendingAuthorization) -> None:
@@ -335,6 +336,14 @@ class MemoryStore:
     async def get_grant_update(self, key: str) -> GrantCredentialUpdate | None:
         async with self._lock:
             return self._live_grant_update(key)
+
+    async def put_registered_client(self, client_id: str, client_json: str) -> None:
+        async with self._lock:
+            self._clients[client_id] = client_json
+
+    async def get_registered_client(self, client_id: str) -> str | None:
+        async with self._lock:
+            return self._clients.get(client_id)
 
     def get_grant_update_sync(self, key: str, now: datetime) -> GrantCredentialUpdate | None:
         """Synchronous overlay read for ``resolve_bearer_sync`` on this store."""

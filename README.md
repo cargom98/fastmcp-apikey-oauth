@@ -88,7 +88,7 @@ The bearer token and the API key are different credentials. The server must not 
 | Mode | How it works | Revocation |
 | --- | --- | --- |
 | Option B | Stateless Fernet token wraps the API key. The client stores that token. The server holds the wrapping key. | Downstream per-key revocation: rotate or retire the wrapping key that sealed those tokens. Remote deployments should keep that wrapping key in KMS. |
-| Option A | Opaque tokens. The API key stays in an encrypted server-side store. | Per-session revocation: delete the grant, or `/revoke` once that endpoint is enabled. |
+| Option A | Opaque tokens. The API key stays in an encrypted server-side store. Pass `token_store=SqliteTokenStore(...)` to keep grants, refresh tokens, revocations, and registered clients across a restart. `MemoryStore` is the in-process Option A store. | Per-session revocation: delete the grant, or `/revoke` once that endpoint is enabled. |
 
 Option B fits a single-user localhost process. Option A fits hosted or multi-user servers. Details: [Token storage](docs/spec/02-token-storage.md).
 
@@ -467,6 +467,7 @@ Shared shape for clients that use `mcpServers` and a `url` field:
 - The consent page shows the redirect host and warns when that host is loopback. Dynamic registration can otherwise be aimed at another local port.
 - HTTPS is required for every non-loopback deployment.
 - Two storage modes: opaque tokens with an encrypted server-side store (Option A, per-session revocation), or a stateless Fernet token that wraps the key (Option B). Whoever holds the Fernet wrapping key can unwrap every token it sealed. Local HTTP servers keep that wrapping key in the OS keyring by default. Remote Option B deployments should pass `fernet_keys` and keep the wrapping key in KMS.
+- The default token store is in-memory. Hosted servers can pass `SqliteTokenStore(path, fernet_keys=...)`. Rows are Fernet ciphertext, the wrapping key is not stored beside the database, and the file is mode `0600`.
 - `/connect` and `/manage` keep a tight Content-Security-Policy, including a script nonce. The pages load no external fonts, scripts, or images. Secret fields are never prefilled.
 - The `stdio` launcher stores the key in the OS keyring and injects it only into the child environment. The `proxy` launcher stores the key in the OS keyring and sends it only as the configured header to the remote MCP URL. Wrapper and proxy output stay on stderr. HTTP wrapping keys use a separate `fernet:` keyring username, and proxy keys use `header:`, so they do not collide with stdio API-key entries.
 - Non-loopback proxy URLs must use HTTPS. Loopback HTTP is allowed for local testing.

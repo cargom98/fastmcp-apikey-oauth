@@ -14,6 +14,7 @@ from fastmcp_apikey_oauth.context import (
 )
 from fastmcp_apikey_oauth.errors import ApiKeyOAuthError, InvalidApiKey
 from fastmcp_apikey_oauth.permissions import ToolPermissionPolicy
+from fastmcp_apikey_oauth.sqlite_store import SqliteTokenStore
 from fastmcp_apikey_oauth.store import MemoryStore, TokenStore
 
 __all__ = [
@@ -23,6 +24,7 @@ __all__ = [
     "InvalidApiKey",
     "MemoryStore",
     "RateLimit",
+    "SqliteTokenStore",
     "TokenStore",
     "ToolPermissionPolicy",
     "create_current_manage_url",
