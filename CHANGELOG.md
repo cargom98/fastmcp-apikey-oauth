@@ -2,6 +2,25 @@
 
 All notable changes to `fastmcp-apikey-oauth` are listed here. The package version in `pyproject.toml` matches `fastmcp_apikey_oauth.__version__`.
 
+## v0.10.0 — 2026-12-22
+
+After stdio setup, the MCP client can replace a stored API key or tool permissions without a terminal. A stored key is kept when it later fails or expires, and the user can replace it from the same session.
+
+### In-client stdio updates
+
+- After credentials are stored and the wrapped child is running, `tools/list` includes `update_api_key_and_permissions` in addition to the child's permitted tools. That includes the fast path when keys are already in the keychain, and the session after first-time Save. The tool stays callable even when the saved policy would hide other tools.
+- Calling it returns the local `/connect` URL and, unless `--no-browser` is set, opens that page. The URL never contains a secret. The page checks **Keep stored API key** by default, never prefills a stored secret, and lets each `--env-var` be kept or replaced independently. Step 2 starts from the saved permission policy.
+- Save probes the child, writes the new keys and policy to the OS keychain, restarts the wrapped child with the new environment, and sends `notifications/tools/list_changed`. The MCP client does not need to reconnect.
+- If the probe or child restart fails, the previous keys and policy stay in the keychain, a still-healthy previous child keeps running, and the page shows a short error without secrets.
+- During first-time setup, only `connect_api_key` is listed. After credentials are stored, only `update_api_key_and_permissions` is added. If a child tool already uses that name, the wrapper lists `fastmcp_update_api_key_and_permissions` instead and leaves the child tool in place.
+- `key update`, `key delete`, and `stdio --reset` remain admin commands.
+
+### Expired or rejected stored credentials
+
+- A stored key is not deleted automatically when it fails or expires. It stays until the user saves a replacement.
+- If the wrapped server fails to start or initialize with the stored credentials, the wrapper stays up while the MCP client is connected and keeps `update_api_key_and_permissions` available. A later Save starts the server again.
+- If `tools/call` fails with a clear authentication error from the child, the original error is returned with a short instruction to call `update_api_key_and_permissions`. Ordinary tool errors are left unchanged. The secret is not included.
+
 ## v0.9.0 — 2026-12-22
 
 stdio setup stays available after `--timeout` while the MCP client is still connected, a failed child start after Save returns to `/connect`, and the CLI prints its version.

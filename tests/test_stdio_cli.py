@@ -72,11 +72,6 @@ def _store(backend: MemoryKeyring, value: str = API_KEY, service: str = SERVICE)
     backend.set_password(KEYRING_SERVICE, _username(service), value)
 
 
-def _child_env_printer(exit_code: int = 0) -> list[str]:
-    code = f"import os,sys;sys.stdout.write(os.environ[{ENV_VAR!r}]);sys.stdout.flush();raise SystemExit({exit_code})"
-    return [sys.executable, "-c", code]
-
-
 def test_cli_version_flags_print_package_version(capsys: pytest.CaptureFixture[str]) -> None:
     for flag in ("--version", "-V"):
         with pytest.raises(SystemExit) as exited:
@@ -395,16 +390,7 @@ def test_subprocess_injects_repeated_env_vars(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    child = [
-        sys.executable,
-        "-c",
-        (
-            "import os,sys;"
-            f"sys.stdout.write(os.environ[{ENV_VAR!r}] + '|' + os.environ[{second_var!r}]);"
-            "raise SystemExit(0)"
-        ),
-    ]
-    completed = subprocess.run(
+    process = subprocess.Popen(
         [
             sys.executable,
             "-m",
@@ -418,25 +404,40 @@ def test_subprocess_injects_repeated_env_vars(tmp_path: Path) -> None:
             SERVICE,
             "--no-browser",
             "--",
-            *child,
+            *_fake_mcp_command(),
         ],
-        check=False,
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         env=_subprocess_env(keyring_file),
         cwd=Path.cwd(),
     )
-    assert completed.returncode == 0
-    assert completed.stdout == f"{API_KEY}|{second_key}".encode()
-    stderr = completed.stderr.decode()
-    assert API_KEY not in stderr
-    assert second_key not in stderr
+    try:
+        _handshake_cli(process)
+        _send_cli(process, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        listed = _read_cli(process, timeout=5)
+        assert listed["id"] == 2
+        _send_cli(
+            process,
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "lookup_item", "arguments": {}}},
+        )
+        called = _read_until_cli_id(process, 3, timeout=5)
+        text = called["result"]["content"][0]["text"]
+        assert f"key={len(API_KEY)}" in text
+        assert f"token={len(second_key)}" in text
+        assert API_KEY not in text
+        assert second_key not in text
+    finally:
+        _stop_cli(process)
+        stderr = b"" if process.stderr is None else process.stderr.read()
+        assert API_KEY not in stderr.decode()
+        assert second_key not in stderr.decode()
 
 
 def test_subprocess_injects_env_and_keeps_stdout_clean(tmp_path: Path) -> None:
     keyring_file = tmp_path / "keyring.json"
     _seed_file_keyring(keyring_file, API_KEY)
-    child = _child_env_printer(7)
-    completed = subprocess.run(
+    process = subprocess.Popen(
         [
             sys.executable,
             "-m",
@@ -448,21 +449,31 @@ def test_subprocess_injects_env_and_keeps_stdout_clean(tmp_path: Path) -> None:
             SERVICE,
             "--no-browser",
             "--",
-            *child,
+            *_fake_mcp_command(),
         ],
-        check=False,
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         env=_subprocess_env(keyring_file),
         cwd=Path.cwd(),
     )
-    assert completed.returncode == 7
-    assert completed.stdout == API_KEY.encode()
-    stderr = completed.stderr.decode()
-    assert API_KEY not in stderr
-    assert b"Opening" not in completed.stdout
-    wrapper_markers = (b"Opening", b"API key stored", b"fastmcp-apikey-oauth")
-    for marker in wrapper_markers:
-        assert marker not in completed.stdout
+    try:
+        _handshake_cli(process)
+        _send_cli(
+            process,
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "lookup_item", "arguments": {}}},
+        )
+        called = _read_until_cli_id(process, 2, timeout=5)
+        text = called["result"]["content"][0]["text"]
+        assert f"key={len(API_KEY)}" in text
+        assert API_KEY not in json.dumps(called)
+        stdout_preview = json.dumps(called)
+        assert "Opening" not in stdout_preview
+        assert "API key stored" not in stdout_preview
+    finally:
+        _stop_cli(process)
+        stderr = b"" if process.stderr is None else process.stderr.read()
+        assert API_KEY not in stderr.decode()
 
 
 def test_subprocess_cache_miss_serves_connect_form(tmp_path: Path) -> None:
@@ -944,3 +955,79 @@ def test_probe_and_proxy_round_trip() -> None:
     assert "not permitted" in text
     assert API_KEY not in text
     assert "second-secret" not in text
+
+
+def _handshake_cli(process: subprocess.Popen[bytes]) -> None:
+    _send_cli(
+        process,
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        },
+    )
+    reply = _read_until_cli_id(process, 1, timeout=5)
+    assert "result" in reply
+    _send_cli(process, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+
+def _send_cli(process: subprocess.Popen[bytes], message: dict[str, object]) -> None:
+    assert process.stdin is not None
+    process.stdin.write(json.dumps(message).encode() + b"\n")
+    process.stdin.flush()
+
+
+def _read_cli(process: subprocess.Popen[bytes], timeout: float) -> dict[str, object]:
+    assert process.stdout is not None
+    box: dict[str, bytes] = {}
+
+    def _reader() -> None:
+        line = process.stdout.readline() if process.stdout is not None else b""
+        box["line"] = line
+
+    thread = threading.Thread(target=_reader, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        raise AssertionError("timed out waiting for a JSON-RPC frame")
+    line = box.get("line", b"")
+    if not line:
+        stderr = b"" if process.stderr is None else process.stderr.read()
+        raise AssertionError(f"stdio closed stdout: {stderr.decode()}")
+    loaded = json.loads(line.decode())
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+def _read_until_cli_id(process: subprocess.Popen[bytes], msg_id: int, timeout: float) -> dict[str, object]:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        message = _read_cli(process, timeout=max(0.1, deadline - time.time()))
+        if message.get("id") == msg_id:
+            return message
+    raise AssertionError(f"did not receive JSON-RPC id {msg_id}")
+
+
+def _stop_cli(process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is not None:
+        return
+    if process.stdin is not None:
+        try:
+            process.stdin.close()
+        except Exception:
+            pass
+        process.stdin = None
+    try:
+        process.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
