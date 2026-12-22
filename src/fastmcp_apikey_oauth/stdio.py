@@ -314,6 +314,11 @@ class StdioConnectSession:
         self._thread = thread
         self._open_browser = open_browser
         self._closed = False
+        self._reset_pending: Callable[[], None] | None = None
+        self._lock = threading.Lock()
+
+    def bind_reset(self, reset_pending: Callable[[], None]) -> None:
+        self._reset_pending = reset_pending
 
     def credentials(self) -> tuple[dict[str, str], ToolPermissionPolicy]:
         stored = self._result.get("secrets")
@@ -325,6 +330,15 @@ class StdioConnectSession:
     def reopen(self) -> None:
         if self._open_browser:
             webbrowser.open(self.url)
+
+    def prepare_retry(self) -> None:
+        """Clear the last Save so ``/connect`` can accept another submission."""
+
+        with self._lock:
+            self.submitted.clear()
+            self._result.clear()
+            if self._reset_pending is not None:
+                self._reset_pending()
 
     def close(self) -> None:
         if self._closed:
@@ -588,7 +602,7 @@ def begin_stdio_connect(
         on_listen(int(port))
     if open_browser:
         webbrowser.open(url)
-    return StdioConnectSession(
+    session = StdioConnectSession(
         url=url,
         submitted=submitted,
         result=result,
@@ -596,6 +610,12 @@ def begin_stdio_connect(
         thread=thread,
         open_browser=open_browser,
     )
+
+    def reset_pending() -> None:
+        pending.clear()
+
+    session.bind_reset(reset_pending)
+    return session
 
 
 def normalize_env_vars(env_var: str | Sequence[str]) -> list[str]:
@@ -772,10 +792,6 @@ def launch_stdio(
         existing_policy=policy,
         probe_timeout=probe_timeout,
     )
-    closer = threading.Thread(
-        target=_close_connect_after_submit, args=(session,), name="stdio-connect-close", daemon=True
-    )
-    closer.start()
     try:
         try:
             return run_deferred_stdio_connect(
@@ -787,16 +803,13 @@ def launch_stdio(
                 open_browser=open_browser,
                 probe_timeout=probe_timeout,
                 reopen_connect=session.reopen,
+                reset_connect=session.prepare_retry,
+                close_connect=session.close,
             )
         except StdioProbeError as exc:
             raise StdioLaunchError(str(exc)) from exc
     finally:
         session.close()
-
-
-def _close_connect_after_submit(session: StdioConnectSession) -> None:
-    session.submitted.wait()
-    session.close()
 
 
 def _checked(fields: Mapping[str, list[str]], name: str) -> bool:
