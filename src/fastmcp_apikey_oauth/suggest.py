@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from fastmcp_apikey_oauth.proxy import resolve_proxy_service_name
 from fastmcp_apikey_oauth.stdio import resolve_service_name
 
 REDACTED = "<redacted>"
@@ -81,7 +82,7 @@ _BEARER_PLACEHOLDER = re.compile(
 )
 _WRAPPER_NAMES = frozenset({"fastmcp-apikey-oauth", "fastmcp_apikey_oauth"})
 
-ServerKind = Literal["stdio", "http", "wrapped", "unknown"]
+ServerKind = Literal["stdio", "http", "wrapped", "proxy", "unknown"]
 
 
 class SuggestError(Exception):
@@ -185,7 +186,7 @@ def format_human(report: SuggestReport) -> str:
     if not dirty:
         lines.append(CLEAN_MESSAGE)
         if wrapped_clean:
-            lines.append("Servers already wrapped with fastmcp-apikey-oauth stdio:")
+            lines.append("Servers already wrapped with fastmcp-apikey-oauth stdio or proxy:")
             for finding in wrapped_clean:
                 lines.append(f"- {finding.layout}.{finding.name}")
         return _scrub("\n".join(lines) + "\n", report.secret_values)
@@ -199,7 +200,7 @@ def format_human(report: SuggestReport) -> str:
             lines.append(f"  {note}")
     if wrapped_clean:
         lines.append("")
-        lines.append("Servers already wrapped with fastmcp-apikey-oauth stdio:")
+        lines.append("Servers already wrapped with fastmcp-apikey-oauth stdio or proxy:")
         for finding in wrapped_clean:
             lines.append(f"- {finding.layout}.{finding.name}")
     lines.append("")
@@ -304,6 +305,16 @@ def is_secret_header_name(name: str) -> bool:
 def is_wrapped_stdio(entry: Mapping[str, Any]) -> bool:
     """True when the stdio entry already launches ``fastmcp-apikey-oauth stdio``."""
 
+    return _wrapped_command(entry, "stdio")
+
+
+def is_wrapped_proxy(entry: Mapping[str, Any]) -> bool:
+    """True when the entry already launches ``fastmcp-apikey-oauth proxy``."""
+
+    return _wrapped_command(entry, "proxy")
+
+
+def _wrapped_command(entry: Mapping[str, Any], command_name: str) -> bool:
     tokens = _command_tokens(entry)
     if not tokens:
         return False
@@ -311,10 +322,10 @@ def is_wrapped_stdio(entry: Mapping[str, Any]) -> bool:
     for index, token in enumerate(lowered):
         if token in _WRAPPER_NAMES or tokens[index].endswith("fastmcp_apikey_oauth"):
             rest = tokens[index + 1 :]
-            return "stdio" in rest
+            return command_name in rest
         if token in {"python", "python3"} and index + 2 < len(tokens):
             if tokens[index + 1] == "-m" and _basename(tokens[index + 2]) in _WRAPPER_NAMES:
-                return "stdio" in tokens[index + 3 :]
+                return command_name in tokens[index + 3 :]
     return False
 
 
@@ -336,6 +347,8 @@ def _analyze_server(layout: str, name: str, entry: Mapping[str, Any]) -> tuple[S
     rewritten = _copy_json(entry)
     command = entry.get("command")
     url = _http_url(entry)
+    if is_wrapped_proxy(entry):
+        return _analyze_http(layout, name, entry, rewritten)
     if isinstance(command, str) and command:
         return _analyze_stdio(layout, name, entry, rewritten)
     if url is not None:
@@ -408,28 +421,57 @@ def _analyze_http(
     rewritten: dict[str, Any],
 ) -> tuple[ServerFinding, dict[str, Any]]:
     secret_names = tuple(_secret_header_names(entry.get("headers")))
+    wrapped = is_wrapped_proxy(entry)
+    if wrapped and not secret_names:
+        return (
+            ServerFinding(
+                layout=layout,
+                name=name,
+                kind="proxy",
+                secret_names=(),
+                already_clean=True,
+                notes=("Already wrapped with fastmcp-apikey-oauth proxy.",),
+            ),
+            rewritten,
+        )
     if not secret_names:
         return (
             ServerFinding(layout=layout, name=name, kind="http", secret_names=(), already_clean=False),
             rewritten,
         )
     rewritten = _strip_secret_headers(rewritten, secret_names)
-    url_field = "serverUrl" if "serverUrl" in entry and "url" not in entry else "url"
-    notes = (
-        f"Remove the static credential header(s) and keep {url_field} plus any non-secret headers.",
-        "Protect a Python HTTP MCP server you control with ApiKeyOAuthProvider "
-        "(OAuth 2.1 + PKCE + DCR). Wrapping keys default to the OS keyring, so FERNET_KEY is optional on localhost.",
-        "The client config then holds only the server URL. A third-party HTTP server that accepts only a static "
-        "API key header cannot complete this flow until it supports MCP OAuth.",
-    )
+    url = _http_url(entry) or ""
+    notes: list[str] = []
+    if wrapped:
+        notes.append("This entry already launches fastmcp-apikey-oauth proxy. Remove the leftover secret header(s).")
+        kind: ServerKind = "proxy"
+    else:
+        rewritten = _wrap_http(name, entry, rewritten, secret_names)
+        notes.append(f"Rewrite the entry to: {_wrap_http_preview(name, entry, secret_names)}")
+        notes.append(
+            "The local proxy stores the API key in the OS keyring and adds it only as the configured header. "
+            "mcp.json keeps the launch command and no key."
+        )
+        notes.append(
+            "If you own the Python HTTP MCP server, you can use ApiKeyOAuthProvider instead "
+            "(OAuth 2.1 + PKCE + DCR) and keep only the server URL in mcp.json."
+        )
+        kind = "http"
+        if len(secret_names) > 1:
+            notes.append(
+                "proxy accepts one --header. The suggested rewrite uses the first credential header. "
+                "Remove any remaining secret headers."
+            )
+        if url and not _proxy_url_allowed(url):
+            notes.append("The remote URL must use HTTPS, or HTTP on localhost, 127.0.0.1, or [::1].")
     return (
         ServerFinding(
             layout=layout,
             name=name,
-            kind="http",
+            kind=kind,
             secret_names=secret_names,
             already_clean=False,
-            notes=notes,
+            notes=tuple(notes),
         ),
         rewritten,
     )
@@ -451,6 +493,60 @@ def _wrap_stdio(
     rewritten["command"] = "uvx"
     rewritten["args"] = args
     return rewritten
+
+
+def _wrap_http(
+    name: str,
+    entry: Mapping[str, Any],
+    rewritten: dict[str, Any],
+    secret_names: Sequence[str],
+) -> dict[str, Any]:
+    url = _http_url(entry) or ""
+    header = secret_names[0]
+    service = resolve_proxy_service_name(name, url or "https://proxy.invalid")
+    args = ["fastmcp-apikey-oauth", "proxy", url, "--header", header, "--service", service]
+    if _authorization_is_raw(header, entry.get("headers")):
+        args.append("--raw-header")
+    rewritten["command"] = "uvx"
+    rewritten["args"] = args
+    rewritten.pop("url", None)
+    rewritten.pop("serverUrl", None)
+    rewritten.pop("type", None)
+    return rewritten
+
+
+def _wrap_http_preview(name: str, entry: Mapping[str, Any], secret_names: Sequence[str]) -> str:
+    url = _http_url(entry) or ""
+    header = secret_names[0]
+    service = resolve_proxy_service_name(name, url or "https://proxy.invalid")
+    parts = ["uvx", "fastmcp-apikey-oauth", "proxy", url, "--header", header, "--service", service]
+    if _authorization_is_raw(header, entry.get("headers")):
+        parts.append("--raw-header")
+    return " ".join(parts)
+
+
+def _authorization_is_raw(header: str, headers: object) -> bool:
+    if header.lower() != "authorization" or not isinstance(headers, dict):
+        return False
+    value = headers.get(header)
+    if value is None:
+        for key, item in headers.items():
+            if isinstance(key, str) and key.lower() == "authorization":
+                value = item
+                break
+    if not isinstance(value, str):
+        return False
+    return not value.strip().lower().startswith("bearer ")
+
+
+def _proxy_url_allowed(url: str) -> bool:
+    from fastmcp_apikey_oauth.http_mcp import ProxyUrlError, validate_remote_mcp_url
+
+    try:
+        validate_remote_mcp_url(url)
+    except ProxyUrlError:
+        return False
+    return True
 
 
 def _wrap_preview(name: str, entry: Mapping[str, Any], secret_names: Sequence[str]) -> str:

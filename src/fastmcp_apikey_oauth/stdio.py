@@ -266,6 +266,14 @@ def prompt_for_stdio_connect(
     permissions_only: bool = False,
     allow_keep: bool = False,
     probe_timeout: float = _DEFAULT_PROBE_TIMEOUT,
+    probe: Callable[..., Any] | None = None,
+    set_secret: Callable[[str, str, str], None] | None = None,
+    notice: str | None = None,
+    target_label: str = "Command",
+    secret_label: str = "Environment variable",
+    target_text: str | None = None,
+    secret_text: str | None = None,
+    restore_credentials: Callable[[Mapping[str, str], ToolPermissionPolicy | None], None] | None = None,
 ) -> tuple[dict[str, str], ToolPermissionPolicy]:
     """Bind ``127.0.0.1:0``, collect keys, list tools, save permissions, then shut down.
 
@@ -287,6 +295,14 @@ def prompt_for_stdio_connect(
         permissions_only=permissions_only,
         allow_keep=allow_keep,
         probe_timeout=probe_timeout,
+        probe=probe,
+        set_secret=set_secret,
+        notice=notice,
+        target_label=target_label,
+        secret_label=secret_label,
+        target_text=target_text,
+        secret_text=secret_text,
+        restore_credentials=restore_credentials,
     )
     try:
         if not session.submitted.wait(timeout):
@@ -406,6 +422,14 @@ def begin_stdio_connect(
     probe_timeout: float = _DEFAULT_PROBE_TIMEOUT,
     announce: bool = True,
     live_update: bool = False,
+    probe: Callable[..., Any] | None = None,
+    set_secret: Callable[[str, str, str], None] | None = None,
+    notice: str | None = None,
+    target_label: str = "Command",
+    secret_label: str = "Environment variable",
+    target_text: str | None = None,
+    secret_text: str | None = None,
+    restore_credentials: Callable[[Mapping[str, str], ToolPermissionPolicy | None], None] | None = None,
 ) -> StdioConnectSession:
     """Start the loopback ``/connect`` server and return without waiting for Save."""
 
@@ -427,6 +451,13 @@ def begin_stdio_connect(
         "permissions_only": permissions_only,
     }
     command_text = " ".join(command)
+    probe_tools = probe if probe is not None else probe_stdio_tools
+    store_secret = set_secret if set_secret is not None else set_api_key
+    restore_saved = (
+        restore_credentials
+        if restore_credentials is not None
+        else (lambda stored, saved: restore_stdio_credentials(service_name, stored, saved))
+    )
     if permissions_only:
         missing = [name for name in env_vars if name not in stored_secrets]
         if missing:
@@ -435,7 +466,7 @@ def begin_stdio_connect(
                 f"No API key stored for {listed}. Run key update without --permissions-only to enter one."
             )
         try:
-            discovered = probe_stdio_tools(command, stored_secrets, timeout=probe_timeout, stderr=stderr)
+            discovered = probe_tools(command, stored_secrets, timeout=probe_timeout, stderr=stderr)
         except StdioProbeTimeout as exc:
             raise StdioLaunchError(
                 "The MCP server timed out starting up. Raise --probe-timeout and try again. "
@@ -461,6 +492,11 @@ def begin_stdio_connect(
             error=error,
             allow_keep=bool(config.get("allow_keep")),
             stored_env_vars=stored_names,
+            notice=notice,
+            target_label=target_label,
+            secret_label=secret_label,
+            target_text=target_text,
+            secret_text=secret_text,
         )
 
     def permissions_html(nonce: str, error: str | None = None) -> str:
@@ -549,7 +585,7 @@ def begin_stdio_connect(
                 self._reject_key(nonce, message, wants_json=wants_json)
                 return
             try:
-                tools = probe_stdio_tools(command, collected, timeout=probe_timeout, stderr=stderr)
+                tools = probe_tools(command, collected, timeout=probe_timeout, stderr=stderr)
             except StdioProbeTimeout:
                 eprint("stdio tool probe timed out", stderr)
                 self._reject_key(nonce, PROBE_TIMEOUT, wants_json=wants_json)
@@ -593,7 +629,7 @@ def begin_stdio_connect(
             live = bool(config.get("live_update"))
             try:
                 for name, api_key in stored.items():
-                    set_api_key(service_name, str(name), str(api_key))
+                    store_secret(service_name, str(name), str(api_key))
                 set_tool_permissions(service_name, policy.to_json())
             except KeychainUnavailable as exc:
                 eprint(str(exc), stderr)
@@ -614,8 +650,7 @@ def begin_stdio_connect(
                     else UPDATE_RESTART_FAILED
                 )
                 if error:
-                    restore_stdio_credentials(
-                        service_name,
+                    restore_saved(
                         previous_secrets,
                         previous_policy if isinstance(previous_policy, ToolPermissionPolicy) else None,
                     )

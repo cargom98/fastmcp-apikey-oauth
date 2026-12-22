@@ -32,6 +32,10 @@ STDIO_KEYCHAIN_NOTICE = (
     "The key is saved in the OS keychain and passed only to the child process environment. "
     "It is not written to mcp.json."
 )
+PROXY_KEYCHAIN_NOTICE = (
+    "The key is saved in the OS keychain and sent only as the configured header to the remote MCP server. "
+    "It is not written to mcp.json."
+)
 STDIO_CONNECTED = "Connected — you can close this tab"
 STDIO_UPDATED = "Updated — you can close this tab"
 EMPTY_API_KEY = "Enter an API key."
@@ -445,6 +449,11 @@ def stdio_connect_page(
     error: str | None = None,
     allow_keep: bool = False,
     stored_env_vars: Sequence[str] = (),
+    notice: str | None = None,
+    target_label: str = "Command",
+    secret_label: str = "Environment variable",
+    target_text: str | None = None,
+    secret_text: str | None = None,
 ) -> str:
     """Password form for the stdio launcher. Each key is a POST field.
 
@@ -475,17 +484,19 @@ def stdio_connect_page(
             "</label>"
             f"{keep_box}"
         )
-    env_label = ", ".join(env_vars)
+    env_label = secret_text if secret_text is not None else ", ".join(env_vars)
+    shown_target = command if target_text is None else target_text
+    shown_notice = STDIO_KEYCHAIN_NOTICE if notice is None else notice
     title = "Update an API key" if allow_keep else "Connect an API key"
     hint = f"<p class='muted'>{escape(STDIO_UPDATE_HINT)}</p>" if allow_keep else ""
     body = f"""
 {_error_banner(error)}
 <div id="step-key">
 <h1>{escape(title)}</h1>
-<p class="muted">{escape(STDIO_KEYCHAIN_NOTICE)}</p>
+<p class="muted">{escape(shown_notice)}</p>
 <p class="meta">Service: <span class="mono">{escape(service_name)}</span></p>
-<p class="meta">Command: <span class="mono">{escape(command)}</span></p>
-<p class="meta">Environment variable: <span class="mono">{escape(env_label)}</span></p>
+<p class="meta">{escape(target_label)}: <span class="mono">{escape(shown_target)}</span></p>
+<p class="meta">{escape(secret_label)}: <span class="mono">{escape(env_label)}</span></p>
 {hint}
 <form method="post" action="/connect" data-ajax="step1">
   <input type="hidden" name="csrf_token" value="{escape(csrf_token, quote=True)}">

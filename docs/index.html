@@ -146,7 +146,7 @@
     <div class="wrap">
       <p><img src="logo.svg" width="64" height="64" alt="fastmcp-apikey-oauth logo"></p>
       <h1>fastmcp-apikey-oauth</h1>
-      <p class="lede">Keep upstream API keys out of <code>mcp.json</code>. Use the in-process Python library for HTTP MCP servers you write, or the universal <code>stdio</code> wrapper for any existing stdio server.</p>
+      <p class="lede">Keep upstream API keys out of <code>mcp.json</code>. Use the in-process Python library for HTTP MCP servers you write, the universal <code>stdio</code> wrapper for any existing stdio server, or the local <code>proxy</code> for a remote HTTP server that accepts only a static API-key header.</p>
       <p>
         <a href="https://pypi.org/project/fastmcp-apikey-oauth/">PyPI</a>
         ·
@@ -162,6 +162,7 @@
       <a href="#install">Install</a>
       <a href="#http">HTTP library</a>
       <a href="#stdio">stdio wrapper</a>
+      <a href="#proxy">HTTP proxy</a>
       <a href="#keyring">OS keyring</a>
       <a href="#permissions">Tool permissions</a>
       <a href="#security">Security</a>
@@ -170,7 +171,7 @@
   </nav>
   <main class="wrap">
     <section id="modes">
-      <h2>Two ways to use fastmcp-apikey-oauth</h2>
+      <h2>Three ways to use fastmcp-apikey-oauth</h2>
       <table>
         <thead>
           <tr>
@@ -202,6 +203,7 @@
           </tr>
         </tbody>
       </table>
+      <p>A third path, the local <a href="#proxy"><code>proxy</code></a>, is for a remote Streamable HTTP MCP server that accepts only a static API-key header. <code>mcp.json</code> launches the proxy over stdio. The key stays in the OS keyring and is added only as the configured request header.</p>
 
       <figure class="figure">
         <svg viewBox="0 0 1120 520" role="img" aria-labelledby="cmp-title cmp-desc">
@@ -448,9 +450,33 @@ mount_key_form(mcp, provider)</pre></div>
 }</pre></div>
     </section>
 
+    <section id="proxy">
+      <h2>Remote HTTP proxy</h2>
+      <p>Use this when a remote Streamable HTTP MCP server accepts only a static API-key header. <code>mcp.json</code> launches <code>uvx fastmcp-apikey-oauth proxy URL --header NAME</code> over stdio and contains no key. First run reuses the stdio loopback <code>/connect</code> page, deferred <code>initialize</code>, tool permissions, and <code>update_api_key_and_permissions</code>. The proxy then POSTs JSON-RPC to the remote URL and adds the stored header. <code>Authorization</code> defaults to <code>Bearer</code>. Other headers such as <code>X-API-Key</code> send the raw key. HTTPS is required off loopback. Loopback HTTP is allowed for local testing.</p>
+      <div class="code"><button class="copy" type="button">Copy</button><pre>uvx fastmcp-apikey-oauth proxy https://mcp.example.com/mcp --header Authorization
+uvx fastmcp-apikey-oauth proxy https://mcp.example.com/mcp --header X-API-Key</pre></div>
+      <p>Proxy keys are stored under username <code>{service}:header:{header}</code>. <code>key status</code> and <code>key delete</code> never print the key. stdout stays JSON-RPC.</p>
+      <div class="code"><button class="copy" type="button">Copy</button><pre>{
+  "mcpServers": {
+    "catalog": {
+      "command": "uvx",
+      "args": [
+        "fastmcp-apikey-oauth",
+        "proxy",
+        "https://mcp.example.com/mcp",
+        "--header",
+        "Authorization",
+        "--service",
+        "catalog"
+      ]
+    }
+  }
+}</pre></div>
+    </section>
+
     <section id="keyring">
       <h2>OS keyring storage</h2>
-      <p>stdio API keys are stored under service <code>fastmcp-apikey-oauth</code> and username <code>{service}:{env_var}</code>. Local HTTP servers store the Fernet wrapping key under the same service and username <code>fernet:{base_url}</code>, or <code>fernet:{keyring_id}</code> when set. If no backend is available, both paths fail closed and never write a plaintext file. Remote hosts should pass <code>fernet_keys</code> from the environment or from KMS.</p>
+      <p>stdio API keys are stored under service <code>fastmcp-apikey-oauth</code> and username <code>{service}:{env_var}</code>. Proxy API keys use username <code>{service}:header:{header}</code>. Local HTTP servers store the Fernet wrapping key under the same service and username <code>fernet:{base_url}</code>, or <code>fernet:{keyring_id}</code> when set. If no backend is available, these paths fail closed and never write a plaintext file. Remote hosts should pass <code>fernet_keys</code> from the environment or from KMS.</p>
       <table>
         <thead>
           <tr><th>OS</th><th>Store</th><th>How to inspect</th></tr>
@@ -497,6 +523,11 @@ attach_tool_permissions(mcp, provider)</pre></div>
             <td>OS keyring. The child process receives the key only in its environment.</td>
             <td><code>key delete</code> or <code>--reset</code>.</td>
           </tr>
+          <tr>
+            <td>HTTP proxy</td>
+            <td>OS keyring. The remote server receives the key only in the configured request header.</td>
+            <td><code>key delete --header</code> or <code>proxy --reset</code>.</td>
+          </tr>
         </tbody>
       </table>
       <p class="note">PKCE S256, exact redirect URI match, CSRF on <code>/connect</code>, and no API key in logs, query strings, or token claims. This removes the key from MCP config. It does not create a scoped upstream OAuth grant.</p>
@@ -506,12 +537,17 @@ attach_tool_permissions(mcp, provider)</pre></div>
       <h2>CLI reference</h2>
       <div class="code"><button class="copy" type="button">Copy</button><pre>fastmcp-apikey-oauth --version
 fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY [--env-var OTHER_TOKEN] [--service NAME] [--reset] [--timeout 300] [--probe-timeout 30] [--no-browser] -- npx -y firecrawl-mcp
+fastmcp-apikey-oauth proxy https://mcp.example.com/mcp [--header Authorization] [--header-prefix Bearer] [--raw-header] [--service NAME] [--reset] [--timeout 300] [--probe-timeout 30] [--no-browser]
 fastmcp-apikey-oauth key status --env-var FIRECRAWL_API_KEY [--env-var OTHER_TOKEN] [--service NAME]
+fastmcp-apikey-oauth key status --header Authorization --service NAME
 fastmcp-apikey-oauth key delete --env-var FIRECRAWL_API_KEY [--env-var OTHER_TOKEN] [--service NAME]
+fastmcp-apikey-oauth key delete --header Authorization --service NAME
 fastmcp-apikey-oauth key update --env-var FIRECRAWL_API_KEY [--env-var OTHER_TOKEN] [--service NAME] [--permissions-only] [--timeout 300] [--probe-timeout 30] [--no-browser] -- npx -y firecrawl-mcp
+fastmcp-apikey-oauth key update --proxy https://mcp.example.com/mcp [--header Authorization] [--service NAME] [--permissions-only] [--timeout 300] [--probe-timeout 30] [--no-browser]
 fastmcp-apikey-oauth suggest path/to/mcp.json [--json] [--check]</pre></div>
       <ul>
-        <li><code>stdio</code> and <code>key update</code> never write wrapper output to stdout.</li>
+        <li><code>stdio</code>, <code>proxy</code>, and <code>key update</code> never write wrapper output to stdout.</li>
+        <li><code>proxy</code> forwards MCP JSON-RPC to a remote Streamable HTTP URL and adds the stored API key as the configured header. <code>Authorization</code> defaults to <code>Bearer</code>. HTTPS is required off loopback.</li>
         <li>Repeat <code>--env-var</code> when the child process needs more than one secret. <code>key status</code> and <code>key delete</code> accept the same repeated flag.</li>
         <li><code>--reset</code> ignores a stored key and prompts again. When a permission policy is already stored, Step 2 starts with those choices checked.</li>
         <li><code>key update</code> saves a new key or a new permission policy, then exits. Leave a key blank to keep the stored one. <code>--permissions-only</code> opens Step 2 directly.</li>
