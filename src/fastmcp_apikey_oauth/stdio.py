@@ -29,6 +29,7 @@ from fastmcp_apikey_oauth.form import (
     PROBE_TIMEOUT,
     UPDATE_KEY_REQUIRED,
     UPDATE_PERMISSIONS_INSTRUCTIONS,
+    UPDATE_RESTART_FAILED,
     error_payload,
     message_page,
     permissions_page,
@@ -36,10 +37,12 @@ from fastmcp_apikey_oauth.form import (
     security_headers,
     stdio_connect_page,
     stdio_connected_page,
+    stdio_updated_page,
     wants_json_response,
 )
 from fastmcp_apikey_oauth.keychain import (
     KeychainUnavailable,
+    delete_tool_permissions,
     get_api_key,
     get_tool_permissions,
     set_api_key,
@@ -59,8 +62,7 @@ from fastmcp_apikey_oauth.stdio_rpc import (
     StdioProbeError,
     StdioProbeTimeout,
     probe_stdio_tools,
-    run_deferred_stdio_connect,
-    run_permission_proxy,
+    run_stdio_runtime,
 )
 
 CSRF_COOKIE = "apikey_oauth_csrf"
@@ -306,6 +308,8 @@ class StdioConnectSession:
         server: ThreadingHTTPServer,
         thread: threading.Thread,
         open_browser: bool,
+        config: dict[str, Any],
+        stderr: IO[str] | None = None,
     ) -> None:
         self.url = url
         self.submitted = submitted
@@ -313,9 +317,13 @@ class StdioConnectSession:
         self._server = server
         self._thread = thread
         self._open_browser = open_browser
+        self._config = config
+        self._stderr = stderr
         self._closed = False
         self._reset_pending: Callable[[], None] | None = None
         self._lock = threading.Lock()
+        self._update_done = threading.Event()
+        self._update_error: str | None = None
 
     def bind_reset(self, reset_pending: Callable[[], None]) -> None:
         self._reset_pending = reset_pending
@@ -328,8 +336,39 @@ class StdioConnectSession:
         return {str(name): str(value) for name, value in stored.items()}, policy
 
     def reopen(self) -> None:
+        eprint(f"Opening {self.url} ...", self._stderr)
         if self._open_browser:
             webbrowser.open(self.url)
+
+    def enter_update_mode(
+        self,
+        secrets: Mapping[str, str],
+        policy: ToolPermissionPolicy | None,
+    ) -> None:
+        """Switch the live page to keep-or-replace after credentials are stored."""
+
+        stored = {str(name): str(value) for name, value in secrets.items() if value}
+        for value in stored.values():
+            register_secret(value)
+        with self._lock:
+            self._config["allow_keep"] = True
+            self._config["stored_secrets"] = stored
+            self._config["existing_policy"] = policy
+            self._config["live_update"] = True
+            self._result.clear()
+            if self._reset_pending is not None:
+                self._reset_pending()
+
+    def complete_update(self, error: str | None) -> None:
+        """Unblock a live Save after the child restart succeeds or fails."""
+
+        self._update_error = error
+        self._update_done.set()
+
+    def wait_for_update(self, timeout: float) -> str | None:
+        if not self._update_done.wait(timeout):
+            return UPDATE_RESTART_FAILED
+        return self._update_error
 
     def prepare_retry(self) -> None:
         """Clear the last Save so ``/connect`` can accept another submission."""
@@ -337,6 +376,8 @@ class StdioConnectSession:
         with self._lock:
             self.submitted.clear()
             self._result.clear()
+            self._update_done.clear()
+            self._update_error = None
             if self._reset_pending is not None:
                 self._reset_pending()
 
@@ -344,6 +385,7 @@ class StdioConnectSession:
         if self._closed:
             return
         self._closed = True
+        self._update_done.set()
         self._server.shutdown()
         self._server.server_close()
         self._thread.join(timeout=5)
@@ -362,6 +404,8 @@ def begin_stdio_connect(
     permissions_only: bool = False,
     allow_keep: bool = False,
     probe_timeout: float = _DEFAULT_PROBE_TIMEOUT,
+    announce: bool = True,
+    live_update: bool = False,
 ) -> StdioConnectSession:
     """Start the loopback ``/connect`` server and return without waiting for Save."""
 
@@ -375,6 +419,13 @@ def begin_stdio_connect(
     submitted = threading.Event()
     result: dict[str, Any] = {}
     pending: dict[str, Any] = {}
+    config: dict[str, Any] = {
+        "allow_keep": allow_keep,
+        "stored_secrets": stored_secrets,
+        "existing_policy": existing_policy,
+        "live_update": live_update,
+        "permissions_only": permissions_only,
+    }
     command_text = " ".join(command)
     if permissions_only:
         missing = [name for name in env_vars if name not in stored_secrets]
@@ -399,6 +450,8 @@ def begin_stdio_connect(
         pending["tools"] = tools_to_payload(discovered)
 
     def form_html(nonce: str, error: str | None = None) -> str:
+        stored = config.get("stored_secrets")
+        stored_names = tuple(stored) if isinstance(stored, dict) else ()
         return stdio_connect_page(
             service_name=service_name,
             env_var=env_vars,
@@ -406,13 +459,14 @@ def begin_stdio_connect(
             csrf_token=csrf_token,
             nonce=nonce,
             error=error,
-            allow_keep=allow_keep,
-            stored_env_vars=tuple(stored_secrets),
+            allow_keep=bool(config.get("allow_keep")),
+            stored_env_vars=stored_names,
         )
 
     def permissions_html(nonce: str, error: str | None = None) -> str:
         tools = tools_from_payload(pending.get("tools"))
-        saved = existing_policy if isinstance(existing_policy, ToolPermissionPolicy) else None
+        saved_raw = config.get("existing_policy")
+        saved = saved_raw if isinstance(saved_raw, ToolPermissionPolicy) else None
         return permissions_page(
             tools=tools,
             csrf_token=csrf_token,
@@ -476,20 +530,22 @@ def begin_stdio_connect(
 
         def _accept_keys(self, fields: dict[str, list[str]], *, nonce: str, wants_json: bool) -> None:
             collected: dict[str, str] = {}
+            allow_keep_now = bool(config.get("allow_keep"))
+            stored_now = config.get("stored_secrets")
+            stored_map = stored_now if isinstance(stored_now, dict) else {}
             for index, name in enumerate(env_vars):
                 field_name = "api_key" if index == 0 else f"api_key__{name}"
-                keep_name = "keep_api_key" if index == 0 else f"keep_api_key__{name}"
                 raw = _first(fields.get(field_name))
                 value = raw.strip() if isinstance(raw, str) else ""
-                keep = _checked(fields, keep_name)
                 if value:
                     register_secret(value)
                     collected[name] = value
                     continue
-                if allow_keep and keep and name in stored_secrets:
-                    collected[name] = stored_secrets[name]
+                stored_value = stored_map.get(name)
+                if allow_keep_now and isinstance(stored_value, str) and stored_value:
+                    collected[name] = stored_value
                     continue
-                message = UPDATE_KEY_REQUIRED if allow_keep else EMPTY_API_KEY
+                message = UPDATE_KEY_REQUIRED if allow_keep_now else EMPTY_API_KEY
                 self._reject_key(nonce, message, wants_json=wants_json)
                 return
             try:
@@ -506,7 +562,8 @@ def begin_stdio_connect(
             pending["tools"] = tools_to_payload(tools)
             pending["discovered"] = tools
             if wants_json:
-                saved = existing_policy if isinstance(existing_policy, ToolPermissionPolicy) else None
+                saved_raw = config.get("existing_policy")
+                saved = saved_raw if isinstance(saved_raw, ToolPermissionPolicy) else None
                 payload = permissions_payload(
                     tools=tools,
                     csrf_token=csrf_token,
@@ -527,6 +584,13 @@ def begin_stdio_connect(
             discovered = [tool for tool in tools if isinstance(tool, ToolInfo)]
             selected = enabled_names_from_form(fields.get("tool"), discovered)
             policy = policy_from_selection(discovered, selected)
+            previous_secrets = {
+                str(name): str(value)
+                for name, value in (config.get("stored_secrets") or {}).items()
+                if isinstance(name, str) and isinstance(value, str) and value
+            }
+            previous_policy = config.get("existing_policy")
+            live = bool(config.get("live_update"))
             try:
                 for name, api_key in stored.items():
                     set_api_key(service_name, str(name), str(api_key))
@@ -537,6 +601,34 @@ def begin_stdio_connect(
                 return
             result["secrets"] = stored
             result["policy"] = policy
+            if live:
+                session_ref = config.get("session")
+                if isinstance(session_ref, StdioConnectSession):
+                    session_ref._update_done.clear()
+                    session_ref._update_error = None
+                submitted.set()
+                wait_for = probe_timeout + 10
+                error = (
+                    session_ref.wait_for_update(wait_for)
+                    if isinstance(session_ref, StdioConnectSession)
+                    else UPDATE_RESTART_FAILED
+                )
+                if error:
+                    restore_stdio_credentials(
+                        service_name,
+                        previous_secrets,
+                        previous_policy if isinstance(previous_policy, ToolPermissionPolicy) else None,
+                    )
+                    pending.clear()
+                    submitted.clear()
+                    self._send(500, form_html(nonce, error), csrf=True, nonce=nonce)
+                    return
+                config["stored_secrets"] = {str(name): str(value) for name, value in stored.items()}
+                config["existing_policy"] = policy
+                pending.clear()
+                submitted.clear()
+                self._send(200, stdio_updated_page())
+                return
             self._send(200, stdio_connected_page())
             submitted.set()
 
@@ -597,7 +689,8 @@ def begin_stdio_connect(
     thread = threading.Thread(target=server.serve_forever, name="stdio-connect", daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{int(port)}/connect"
-    eprint(f"Opening {url} ...", stderr)
+    if announce:
+        eprint(f"Opening {url} ...", stderr)
     if on_listen is not None:
         on_listen(int(port))
     if open_browser:
@@ -609,7 +702,10 @@ def begin_stdio_connect(
         server=server,
         thread=thread,
         open_browser=open_browser,
+        config=config,
+        stderr=stderr,
     )
+    config["session"] = session
 
     def reset_pending() -> None:
         pending.clear()
@@ -683,6 +779,22 @@ def run_child(
     if returncode < 0:
         return 128 + abs(returncode)
     return returncode
+
+
+def restore_stdio_credentials(
+    service_name: str,
+    secrets: Mapping[str, str],
+    policy: ToolPermissionPolicy | None,
+) -> None:
+    """Write a previous key and policy back after a failed live update."""
+
+    for name, api_key in secrets.items():
+        register_secret(api_key)
+        set_api_key(service_name, name, api_key)
+    if policy is None:
+        delete_tool_permissions(service_name)
+        return
+    set_tool_permissions(service_name, policy.to_json())
 
 
 def update_stdio_credentials(
@@ -776,12 +888,42 @@ def launch_stdio(
             secrets[name] = stored
     policy = ToolPermissionPolicy.from_json(get_tool_permissions(service_name))
     if not missing:
-        if policy is None:
-            return run_child(wrapped, secrets)
+        session = begin_stdio_connect(
+            service_name=service_name,
+            env_var=env_vars,
+            command=wrapped,
+            open_browser=False,
+            stderr=stderr,
+            existing_secrets=secrets,
+            existing_policy=policy,
+            allow_keep=True,
+            probe_timeout=probe_timeout,
+            announce=False,
+            live_update=True,
+        )
         try:
-            return run_permission_proxy(wrapped, secrets, policy)
-        except StdioProbeError as exc:
-            raise StdioLaunchError(str(exc)) from exc
+            try:
+                return run_stdio_runtime(
+                    wrapped,
+                    secrets=secrets,
+                    policy=policy,
+                    connect_url=session.url,
+                    submitted=session.submitted,
+                    load_credentials=session.credentials,
+                    timeout=timeout,
+                    open_browser=open_browser,
+                    probe_timeout=probe_timeout,
+                    reopen_connect=session.reopen,
+                    reset_connect=session.prepare_retry,
+                    enter_update_mode=session.enter_update_mode,
+                    complete_update=session.complete_update,
+                    restore_credentials=lambda stored, saved: restore_stdio_credentials(service_name, stored, saved),
+                    setup_pending=False,
+                )
+            except StdioProbeError as exc:
+                raise StdioLaunchError(str(exc)) from exc
+        finally:
+            session.close()
 
     session = begin_stdio_connect(
         service_name=service_name,
@@ -794,8 +936,10 @@ def launch_stdio(
     )
     try:
         try:
-            return run_deferred_stdio_connect(
+            return run_stdio_runtime(
                 wrapped,
+                secrets=None,
+                policy=policy,
                 connect_url=session.url,
                 submitted=session.submitted,
                 load_credentials=session.credentials,
@@ -804,17 +948,15 @@ def launch_stdio(
                 probe_timeout=probe_timeout,
                 reopen_connect=session.reopen,
                 reset_connect=session.prepare_retry,
-                close_connect=session.close,
+                enter_update_mode=session.enter_update_mode,
+                complete_update=session.complete_update,
+                restore_credentials=lambda stored, saved: restore_stdio_credentials(service_name, stored, saved),
+                setup_pending=True,
             )
         except StdioProbeError as exc:
             raise StdioLaunchError(str(exc)) from exc
     finally:
         session.close()
-
-
-def _checked(fields: Mapping[str, list[str]], name: str) -> bool:
-    value = _first(fields.get(name))
-    return bool(value and value.strip())
 
 
 def _first(values: list[str] | None) -> str | None:

@@ -98,7 +98,7 @@ def test_connect_submit_hot_swaps_and_enforces_permissions(tmp_path: Path) -> No
         _send(process, {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})
         real = _read_until_id(process, 3, timeout=5)
         names = [tool["name"] for tool in real["result"]["tools"]]
-        assert names == ["lookup_item"]
+        assert names == ["lookup_item", "update_api_key_and_permissions"]
         assert "remove_item" not in names
         assert "connect_api_key" not in names
         _send(
@@ -186,7 +186,7 @@ def test_form_timeout_while_client_connected_still_launches_on_late_save(tmp_pat
         _send(process, {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})
         real = _read_until_id(process, 3, timeout=5)
         names = [tool["name"] for tool in real["result"]["tools"]]
-        assert names == ["lookup_item"]
+        assert names == ["lookup_item", "update_api_key_and_permissions"]
         stored = json.loads((tmp_path / "keyring.json").read_text(encoding="utf-8"))
         assert stored[f"{KEYRING_SERVICE}\0{_username()}"] == API_KEY
         assert API_KEY not in json.dumps([called, changed, real])
@@ -282,7 +282,7 @@ def test_child_start_timeout_after_save_stays_in_setup_and_retries(tmp_path: Pat
         _send(process, {"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}})
         real = _read_until_id(process, 4, timeout=5)
         names = [tool["name"] for tool in real["result"]["tools"]]
-        assert names == ["lookup_item"]
+        assert names == ["lookup_item", "update_api_key_and_permissions"]
         stored = json.loads((tmp_path / "keyring.json").read_text(encoding="utf-8"))
         assert stored[f"{KEYRING_SERVICE}\0{_username()}"] == API_KEY
         assert API_KEY not in json.dumps([called, listed, changed, real])
@@ -330,7 +330,10 @@ def test_child_start_error_after_save_stays_in_setup_and_retries(tmp_path: Path)
         assert changed == {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
         _send(process, {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})
         real = _read_until_id(process, 3, timeout=5)
-        assert [tool["name"] for tool in real["result"]["tools"]] == ["lookup_item"]
+        assert [tool["name"] for tool in real["result"]["tools"]] == [
+            "lookup_item",
+            "update_api_key_and_permissions",
+        ]
         assert API_KEY not in json.dumps([called, changed, real])
     finally:
         _stop(process)
@@ -373,7 +376,7 @@ def test_fast_path_skips_connect_when_key_and_policy_are_stored(tmp_path: Path) 
         _send(process, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         listed = _read_until_id(process, 2, timeout=5)
         names = [tool["name"] for tool in listed["result"]["tools"]]
-        assert names == ["lookup_item"]
+        assert names == ["lookup_item", "update_api_key_and_permissions"]
         assert process.poll() is None
         _stop(process)
         stderr = b"" if process.stderr is None else process.stderr.read()

@@ -33,8 +33,12 @@ STDIO_KEYCHAIN_NOTICE = (
     "It is not written to mcp.json."
 )
 STDIO_CONNECTED = "Connected — you can close this tab"
+STDIO_UPDATED = "Updated — you can close this tab"
 EMPTY_API_KEY = "Enter an API key."
 UPDATE_KEY_REQUIRED = "Enter an API key, or keep the stored key."
+UPDATE_RESTART_FAILED = (
+    "The MCP server could not be restarted with the new credentials. The previous key was kept. Try again."
+)
 PROBE_FAILED = "The MCP server could not be started or did not list tools. Check the key and try again."
 PROBE_TIMEOUT = (
     "The MCP server timed out starting up. Raise --probe-timeout and try again. Check the key if the timeout continues."
@@ -427,7 +431,7 @@ def permissions_payload(
 def message_page(text: str, *, title: str = "Connect an API key") -> str:
     """A page with one escaped sentence and no form."""
 
-    kind = "success" if text in {STDIO_CONNECTED, MANAGE_UPDATED} else "muted"
+    kind = "success" if text in {STDIO_CONNECTED, STDIO_UPDATED, MANAGE_UPDATED} else "muted"
     return _document(title, f"<p class='{kind}'>{escape(text)}</p>")
 
 
@@ -500,6 +504,12 @@ def stdio_connected_page() -> str:
     """Confirmation after the stdio launcher stores a key."""
 
     return message_page(STDIO_CONNECTED)
+
+
+def stdio_updated_page() -> str:
+    """Confirmation after a running stdio session stores replacement credentials."""
+
+    return message_page(STDIO_UPDATED)
 
 
 def connect_page(

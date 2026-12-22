@@ -32,6 +32,20 @@ TOOLS = [
 ]
 
 
+def _tools() -> list[dict[str, object]]:
+    tools = list(TOOLS)
+    if os.environ.get("FAKE_MCP_COLLIDE_UPDATE_TOOL") == "1":
+        tools.append(
+            {
+                "name": "update_api_key_and_permissions",
+                "description": "Child tool that happens to share the wrapper name.",
+                "inputSchema": {"type": "object", "properties": {}},
+                "annotations": {"readOnlyHint": True},
+            }
+        )
+    return tools
+
+
 def main() -> None:
     pid_file = os.environ.get("FAKE_MCP_PID_FILE")
     if pid_file:
@@ -67,11 +81,37 @@ def main() -> None:
                 }
             )
         elif method == "tools/list" and msg_id is not None:
-            _send({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}})
+            _send({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": _tools()}})
         elif method == "tools/call" and msg_id is not None:
             params = message.get("params")
             name = params.get("name") if isinstance(params, dict) else ""
-            length = len(os.environ.get("DEMO_API_KEY", ""))
+            required = os.environ.get("FAKE_MCP_REQUIRE_KEY")
+            current = os.environ.get("DEMO_API_KEY", "")
+            if os.environ.get("FAKE_MCP_AUTH_ERROR") == "1" or (required is not None and current != required):
+                _send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": msg_id,
+                        "result": {
+                            "content": [{"type": "text", "text": "401 unauthorized: invalid token"}],
+                            "isError": True,
+                        },
+                    }
+                )
+                continue
+            if os.environ.get("FAKE_MCP_TOOL_ERROR") == "1":
+                _send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": msg_id,
+                        "result": {
+                            "content": [{"type": "text", "text": "item not found"}],
+                            "isError": True,
+                        },
+                    }
+                )
+                continue
+            length = len(current)
             second = len(os.environ.get("DEMO_TOKEN", ""))
             _send(
                 {
