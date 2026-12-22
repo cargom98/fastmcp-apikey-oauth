@@ -19,16 +19,70 @@ The visual docs page is [`docs/index.html`](docs/index.html). It is self-contain
 | Where the API key lives | Server token layer: Option B Fernet wrapping, or Option A encrypted store | OS keyring, encrypted by the operating system | OS keyring, encrypted by the operating system |
 | Protocol | MCP authorization 2026-07-28 on Streamable HTTP | Not MCP OAuth. stdio has no `Authorization` header | Not MCP OAuth. The local process is a stdio-to-HTTP proxy that adds the stored header |
 
-Install from PyPI:
+## Install and update
+
+`0.11.0` is the version in this tree. Live installs resolve the latest published release. Package page: [PyPI](https://pypi.org/project/fastmcp-apikey-oauth/).
+
+### stdio wrapper and HTTP proxy: no separate install
+
+stdio and proxy users do not need a separate install. `uvx fastmcp-apikey-oauth stdio ...` and `uvx fastmcp-apikey-oauth proxy ...` download the package into an isolated environment and run it. Kiro, Cursor, and similar clients launch those commands from `mcp.json`.
 
 ```bash
-pip install "fastmcp-apikey-oauth[fastmcp]"
-pip install "fastmcp-apikey-oauth[mcp]"
 uvx fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
 uvx fastmcp-apikey-oauth proxy https://mcp.example.com/mcp --header Authorization
 ```
 
-`0.11.0` is the version in this tree. Live installs resolve the latest published release.
+`uvx` caches the resolved version. An unpinned `fastmcp-apikey-oauth` can keep using an older cached release after a new one is published. To run the latest release, or to pin one:
+
+```bash
+uvx fastmcp-apikey-oauth@latest stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
+uvx fastmcp-apikey-oauth@0.12.0 stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
+uvx fastmcp-apikey-oauth@latest proxy https://mcp.example.com/mcp --header Authorization
+uvx fastmcp-apikey-oauth@0.12.0 proxy https://mcp.example.com/mcp --header Authorization
+```
+
+If a cached copy is stale, clear it and run again:
+
+```bash
+uv cache clean fastmcp-apikey-oauth
+```
+
+### Global CLI
+
+Install the `fastmcp-apikey-oauth` command on `PATH`, then upgrade it when a new release is published. `uv tool list` shows the installed tools and versions.
+
+```bash
+uv tool install fastmcp-apikey-oauth
+uv tool upgrade fastmcp-apikey-oauth
+uv tool list
+```
+
+### HTTP library in a project
+
+Add the library to the Python project that hosts the HTTP MCP server. Use the extra that matches the SDK.
+
+```bash
+uv add "fastmcp-apikey-oauth>=0.12.0"
+pip install "fastmcp-apikey-oauth[fastmcp]"
+pip install "fastmcp-apikey-oauth[mcp]"
+```
+
+Upgrade that project dependency with:
+
+```bash
+uv add --upgrade fastmcp-apikey-oauth
+pip install --upgrade "fastmcp-apikey-oauth[fastmcp]"
+pip install --upgrade "fastmcp-apikey-oauth[mcp]"
+```
+
+### Check the installed version
+
+```bash
+uvx fastmcp-apikey-oauth@latest --version
+fastmcp-apikey-oauth --version
+```
+
+Updating the package does not delete keys stored in the OS keychain. After changing the version in `mcp.json`, restart the MCP server in the client so the next launch uses the new package.
 
 ## 1. In-process Python library (HTTP MCP servers)
 
@@ -351,7 +405,7 @@ The command accepts top-level `mcpServers` (Cursor, Kiro, Claude Code, Windsurf,
 }
 ```
 
-The same launcher works with `python -m` or any other stdio command after `--`. A ready-made `npx` config is in [`examples/clients/stdio-npx-mcp.json`](examples/clients/stdio-npx-mcp.json).
+The same launcher works with `python -m` or any other stdio command after `--`. A ready-made `npx` config is in [`examples/clients/stdio-npx-mcp.json`](examples/clients/stdio-npx-mcp.json). Those examples leave the package unpinned. Prefer `fastmcp-apikey-oauth@latest`, or pin a version such as `fastmcp-apikey-oauth@0.12.0`, so a later release is not stuck behind the `uvx` cache. See [Install and update](#install-and-update).
 
 ## 3. Remote HTTP `proxy`
 
@@ -430,7 +484,7 @@ fastmcp-apikey-oauth proxy https://mcp.example.com/mcp --header Authorization --
 }
 ```
 
-A ready-made config is in [`examples/clients/proxy-http-mcp.json`](examples/clients/proxy-http-mcp.json).
+A ready-made config is in [`examples/clients/proxy-http-mcp.json`](examples/clients/proxy-http-mcp.json). That example leaves the package unpinned. Prefer `fastmcp-apikey-oauth@latest`, or pin a version such as `fastmcp-apikey-oauth@0.12.0`, so a later release is not stuck behind the `uvx` cache. See [Install and update](#install-and-update).
 
 ## Client quickstart
 
@@ -481,7 +535,7 @@ Details: [Threat model](docs/spec/03-security-model.md), [Token storage](docs/sp
 
 | Doc | What it decides |
 | --- | --- |
-| [HTML docs](docs/index.html) | Visual overview of both modes, diagrams, install, CLI, and storage |
+| [HTML docs](docs/index.html) | Visual overview of both modes, diagrams, install and update, CLI, and storage |
 | [Architecture](docs/architecture.md) | Protocol flow, HTTP vs stdio wrapper, browser form vs elicitation |
 | [API design](docs/spec/01-api-design.md) | Package layout, `ApiKeyOAuthProvider`, adapters, `get_api_key()` |
 | [Token storage](docs/spec/02-token-storage.md) | Opaque store vs Fernet/JWE, rotation, revocation |

@@ -159,7 +159,7 @@
   <nav class="toc" aria-label="Documentation">
     <div class="wrap">
       <a href="#modes">Two modes</a>
-      <a href="#install">Install</a>
+      <a href="#install">Install and update</a>
       <a href="#http">HTTP library</a>
       <a href="#stdio">stdio wrapper</a>
       <a href="#proxy">HTTP proxy</a>
@@ -194,7 +194,7 @@
           <tr>
             <td>Browser step</td>
             <td>MCP OAuth 2.1 authorization-code + PKCE. The dark <code>/connect</code> page collects the API key, with a show/hide control and an in-place tool picker.</td>
-            <td>First run or <code>--reset</code> opens ephemeral <code>http://127.0.0.1:&lt;port&gt;/connect</code> and still answers MCP <code>initialize</code> immediately. The same dark page is used for <code>key update</code>.</td>
+            <td>First run or <code>--reset</code> opens ephemeral <code>http://127.0.0.1:&lt;port&gt;/connect</code> and still answers MCP <code>initialize</code> immediately. After setup, <code>update_api_key_and_permissions</code> reopens that page. <code>key update</code> is the admin command.</td>
           </tr>
           <tr>
             <td>Where the key lives</td>
@@ -243,11 +243,42 @@
     </section>
 
     <section id="install">
-      <h2>Install and quick start</h2>
-      <div class="code"><button class="copy" type="button">Copy</button><pre>pip install "fastmcp-apikey-oauth[fastmcp]"
-pip install "fastmcp-apikey-oauth[mcp]"
-uvx fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp</pre></div>
+      <h2>Install and update</h2>
+      <p>Live installs resolve the latest published release. Package page: <a href="https://pypi.org/project/fastmcp-apikey-oauth/">PyPI</a>.</p>
+
+      <h3>stdio wrapper and HTTP proxy: no separate install</h3>
+      <p>stdio and proxy users do not need a separate install. <code>uvx fastmcp-apikey-oauth stdio ...</code> and <code>uvx fastmcp-apikey-oauth proxy ...</code> download the package and run it. Kiro, Cursor, and similar clients launch those commands from <code>mcp.json</code>.</p>
+      <div class="code"><button class="copy" type="button">Copy</button><pre>uvx fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
+uvx fastmcp-apikey-oauth proxy https://mcp.example.com/mcp --header Authorization</pre></div>
+      <p><code>uvx</code> caches the resolved version. An unpinned <code>fastmcp-apikey-oauth</code> can keep using an older cached release after a new one is published. Run the latest release, or pin one:</p>
+      <div class="code"><button class="copy" type="button">Copy</button><pre>uvx fastmcp-apikey-oauth@latest stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
+uvx fastmcp-apikey-oauth@0.12.0 stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
+uvx fastmcp-apikey-oauth@latest proxy https://mcp.example.com/mcp --header Authorization
+uvx fastmcp-apikey-oauth@0.12.0 proxy https://mcp.example.com/mcp --header Authorization</pre></div>
+      <p>Clear a stale cache with:</p>
+      <div class="code"><button class="copy" type="button">Copy</button><pre>uv cache clean fastmcp-apikey-oauth</pre></div>
+
+      <h3>Global CLI</h3>
+      <p>Install the command on <code>PATH</code>, upgrade it later, and list installed tools:</p>
+      <div class="code"><button class="copy" type="button">Copy</button><pre>uv tool install fastmcp-apikey-oauth
+uv tool upgrade fastmcp-apikey-oauth
+uv tool list</pre></div>
+
+      <h3>HTTP library in a project</h3>
+      <p>Add the library to the Python project that hosts the HTTP MCP server. Use the extra that matches the SDK.</p>
+      <div class="code"><button class="copy" type="button">Copy</button><pre>uv add "fastmcp-apikey-oauth&gt;=0.12.0"
+pip install "fastmcp-apikey-oauth[fastmcp]"
+pip install "fastmcp-apikey-oauth[mcp]"</pre></div>
+      <p>Upgrade that project dependency with:</p>
+      <div class="code"><button class="copy" type="button">Copy</button><pre>uv add --upgrade fastmcp-apikey-oauth
+pip install --upgrade "fastmcp-apikey-oauth[fastmcp]"
+pip install --upgrade "fastmcp-apikey-oauth[mcp]"</pre></div>
       <p>Local HTTP servers omit <code>fernet_keys</code>. The provider loads a Fernet wrapping key from the OS keyring, or creates one there on first run. That key is not an API key and does not go in <code>mcp.json</code>. Pass <code>fernet_keys</code> on remote or headless hosts, for KMS, or for key rotation.</p>
+
+      <h3>Check the installed version</h3>
+      <div class="code"><button class="copy" type="button">Copy</button><pre>uvx fastmcp-apikey-oauth@latest --version
+fastmcp-apikey-oauth --version</pre></div>
+      <p>Updating the package does not delete keys stored in the OS keychain. After changing the version in <code>mcp.json</code>, restart the MCP server in the client so the next launch uses the new package.</p>
     </section>
 
     <section id="http">
@@ -354,7 +385,7 @@ mount_key_form(mcp, provider)</pre></div>
 
     <section id="stdio">
       <h2>Universal stdio CLI wrapper</h2>
-      <p>Wrap any stdio MCP server from <code>mcp.json</code>. The first run opens an ephemeral loopback <code>/connect</code> page and still answers MCP <code>initialize</code> immediately. Until Save, the client sees a temporary <code>connect_api_key</code> setup tool. While the client stays connected, that page stays available after <code>--timeout</code>. Save stores the key in the OS keyring, starts the child, and notifies the client that the tool list changed. After that, <code>update_api_key_and_permissions</code> stays listed so the user can replace a key or change permissions without a terminal. If a stored key later fails or expires, it is kept until the user saves a replacement. If that start fails, setup stays available so Save can be retried.</p>
+      <p>Wrap any stdio MCP server from <code>mcp.json</code>. The first run opens an ephemeral loopback <code>/connect</code> page and still answers MCP <code>initialize</code> immediately. Until Save, the client sees a temporary <code>connect_api_key</code> setup tool. While the client stays connected, that page stays available after <code>--timeout</code>. Save stores the key in the OS keyring, starts the child, and notifies the client that the tool list changed. If that first start fails, setup stays available so Save can be retried. After credentials are stored, <code>update_api_key_and_permissions</code> stays listed so the user can replace a key or change permissions without a terminal. If a child tool already uses that name, the wrapper lists <code>fastmcp_update_api_key_and_permissions</code> and leaves the child tool callable. A stored key is not deleted when it later fails or expires. If the wrapped server cannot start with the stored credentials, the wrapper stays up while the client is connected and keeps the update tool available. If a tool call fails with a clear authentication error such as <code>401</code>, <code>unauthorized</code>, <code>invalid token</code>, <code>expired token</code>, or <code>authentication failed</code>, the client still sees that error plus a short instruction to call <code>update_api_key_and_permissions</code>. Ordinary tool errors are unchanged.</p>
       <div class="code"><button class="copy" type="button">Copy</button><pre>uvx fastmcp-apikey-oauth stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp</pre></div>
 
       <figure class="figure">
@@ -448,6 +479,7 @@ mount_key_form(mcp, provider)</pre></div>
     }
   }
 }</pre></div>
+      <p>Those examples leave the package unpinned. Prefer <code>fastmcp-apikey-oauth@latest</code>, or pin a version such as <code>fastmcp-apikey-oauth@0.12.0</code>, so a later release is not stuck behind the <code>uvx</code> cache. See <a href="#install">Install and update</a>.</p>
     </section>
 
     <section id="proxy">
@@ -472,6 +504,7 @@ uvx fastmcp-apikey-oauth proxy https://mcp.example.com/mcp --header X-API-Key</p
     }
   }
 }</pre></div>
+      <p>That example leaves the package unpinned. Prefer <code>fastmcp-apikey-oauth@latest</code>, or pin a version such as <code>fastmcp-apikey-oauth@0.12.0</code>, so a later release is not stuck behind the <code>uvx</code> cache. See <a href="#install">Install and update</a>.</p>
     </section>
 
     <section id="keyring">
@@ -492,7 +525,7 @@ uvx fastmcp-apikey-oauth proxy https://mcp.example.com/mcp --header X-API-Key</p
     <section id="permissions">
       <h2>Tool permissions</h2>
       <p>HTTP servers that call <code>attach_tool_permissions(mcp, provider)</code>, and every stdio launch, use a two-step <code>/connect</code> page. Step 1 tests the API key. Step 2 lists discovered tools under Read and Write. Read starts checked. Write starts unchecked. The API key stays in server memory until Save. It is not copied into the Step 2 page, a cookie, or the URL.</p>
-      <p>Annotations win: <code>readOnlyHint: true</code> is Read, and <code>readOnlyHint: false</code> or <code>destructiveHint: true</code> is Write. Other tools are classified from the name. Unknown names are Write. Tools added after Save are denied until the user updates permissions or connects again. <code>tools/list</code> hides denied tools. <code>tools/call</code> rejects them. HTTP tokens issued without a tool source keep the original one-step form and allow every tool. A stdio key stored before this flow still launches the child directly until <code>--reset</code>.</p>
+      <p>Annotations win: <code>readOnlyHint: true</code> is Read, and <code>readOnlyHint: false</code> or <code>destructiveHint: true</code> is Write. Other tools are classified from the name. Unknown names are Write. Tools added after Save are denied until the user updates permissions or connects again. <code>tools/list</code> hides denied tools. <code>tools/call</code> rejects them. HTTP tokens issued without a tool source keep the original one-step form and allow every tool. A stdio key stored before tool permissions existed still allows every child tool until <code>--reset</code>, and the update tool is listed as well.</p>
       <p>To change a key or the saved checkboxes later, call <code>update_api_key_and_permissions</code>. On stdio that tool returns the local <code>/connect</code> URL, keeps stored secrets unless the user types a replacement, and restarts the wrapped server after Save. On HTTP it returns a one-time <code>/manage?txn=...</code> link and updates the current token in place. Saved choices start checked. A new Read tool starts checked and a new Write tool starts unchecked. The built-in tool stays callable even when other tools are off. <code>key update</code> remains an admin command for stdio.</p>
       <div class="code"><button class="copy" type="button">Copy</button><pre>from fastmcp_apikey_oauth.fastmcp import ApiKeyOAuthProvider, attach_tool_permissions
 
