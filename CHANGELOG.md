@@ -2,6 +2,13 @@
 
 All notable changes to `fastmcp-apikey-oauth` are listed here. The package version in `pyproject.toml` matches `fastmcp_apikey_oauth.__version__`.
 
+## Unreleased
+
+### PKCE on code exchange
+
+- `OAuthCore.exchange_code` requires the PKCE `code_verifier` and rejects a missing, empty, or mismatched verifier with `invalid_grant`. S256 remains the only accepted method.
+- The SDK adapters pass that verifier into the core. `mcp` 2.x, `mcp` 1.x, and FastMCP 4.x verify PKCE in the token handler and do not pass the verifier to `exchange_authorization_code`, so the adapter reads it from the token request. Clients that complete PKCE correctly keep working.
+
 ## v0.11.0 — 2026-12-22
 
 A local stdio proxy can sit in front of a remote Streamable HTTP MCP server that accepts only a static API-key header. The key stays in the OS keyring and never goes in `mcp.json`.

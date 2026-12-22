@@ -462,7 +462,7 @@ Shared shape for clients that use `mcpServers` and a `url` field:
 
 ## Security posture
 
-- PKCE `S256`, exact `redirect_uri` match, and `iss` on the authorization response.
+- PKCE `S256` verified in the token core, exact `redirect_uri` match, and `iss` on the authorization response.
 - The API key is submitted in a POST body on the server's own page, with a CSRF token. It is never logged, never put in a query string, and never placed in token `claims`.
 - The consent page shows the redirect host and warns when that host is loopback. Dynamic registration can otherwise be aimed at another local port.
 - HTTPS is required for every non-loopback deployment.

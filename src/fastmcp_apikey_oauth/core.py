@@ -475,7 +475,11 @@ class OAuthCore:
             peeked = await self.store.peek_authorization_code(code)
             if peeked is None or peeked.client_id != client_id or self._expired(peeked.expires_at):
                 raise CoreError("invalid_grant", "authorization code is not valid")
-            if code_verifier is not None and not pkce_matches(code_verifier, peeked.code_challenge):
+            if peeked.code_challenge_method != "S256" or not peeked.code_challenge:
+                raise CoreError("invalid_grant", "PKCE verification failed")
+            if not isinstance(code_verifier, str) or not code_verifier:
+                raise CoreError("invalid_grant", "PKCE verification failed")
+            if not pkce_matches(code_verifier, peeked.code_challenge):
                 raise CoreError("invalid_grant", "PKCE verification failed")
             record = await self.store.take_authorization_code(code)
             if record is None:
