@@ -2,6 +2,14 @@
 
 All notable changes to `fastmcp-apikey-oauth` are listed here. The package version in `pyproject.toml` matches `fastmcp_apikey_oauth.__version__`.
 
+## Unreleased
+
+### Redirect allow-list
+
+- `ApiKeyOAuthProvider` accepts optional `allowed_redirects`, a list of hostnames or exact redirect URIs. Registration and authorization reject a non-loopback redirect outside that list.
+- Omitting `allowed_redirects` keeps the previous rule: loopback `http` or any `https` redirect may register. Loopback redirects stay allowed when the list is set.
+- `/connect` warns when the redirect host is not loopback and says the authorization code will be sent there.
+
 ## v0.11.0 — 2026-12-22
 
 A local stdio proxy can sit in front of a remote Streamable HTTP MCP server that accepts only a static API-key header. The key stays in the OS keyring and never goes in `mcp.json`.

@@ -28,6 +28,9 @@ LOOPBACK_WARNING = (
     "Warning: the redirect host is loopback (localhost, 127.0.0.1, or ::1). "
     "Only continue if you started this sign-in from your own MCP client."
 )
+REMOTE_REDIRECT_WARNING = (
+    "The authorization code will be sent to {host}. Only continue if you started this sign-in and recognize that host."
+)
 STDIO_KEYCHAIN_NOTICE = (
     "The key is saved in the OS keychain and passed only to the child process environment. "
     "It is not written to mcp.json."
@@ -390,6 +393,15 @@ def error_payload(message: str) -> dict[str, Any]:
     return {"ok": False, "error": message}
 
 
+def _redirect_warning(host: str) -> str:
+    if is_loopback_host(host):
+        return f"<p class='warning banner warning'>{escape(LOOPBACK_WARNING)}</p>"
+    if not host:
+        return ""
+    text = REMOTE_REDIRECT_WARNING.format(host=host)
+    return f"<p class='warning banner warning redirect-host'>{escape(text)}</p>"
+
+
 def permissions_payload(
     *,
     tools: Sequence[ToolInfo],
@@ -540,9 +552,7 @@ def connect_page(
 
     host = redirect_host(redirect_uri)
     name = client_name or "MCP client"
-    warning = ""
-    if is_loopback_host(host):
-        warning = f"<p class='warning banner warning'>{escape(LOOPBACK_WARNING)}</p>"
+    warning = _redirect_warning(host)
     submit = "Test and continue" if two_step else form.submit_label
     step = '<input type="hidden" name="step" value="key">' if two_step else ""
     ajax = ' data-ajax="step1"' if two_step else ""
@@ -596,7 +606,9 @@ def permissions_page(
     if redirect_uri:
         from fastmcp_apikey_oauth.urls import redirect_host
 
-        meta += f"<p class='meta'>Redirect host: {escape(redirect_host(redirect_uri))}</p>"
+        host = redirect_host(redirect_uri)
+        meta += f"<p class='meta'>Redirect host: {escape(host)}</p>"
+        meta += _redirect_warning(host)
     txn_field = ""
     if txn_id is not None:
         txn_field = f'<input type="hidden" name="txn" value="{escape(txn_id, quote=True)}">'

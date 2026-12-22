@@ -464,7 +464,8 @@ Shared shape for clients that use `mcpServers` and a `url` field:
 
 - PKCE `S256`, exact `redirect_uri` match, and `iss` on the authorization response.
 - The API key is submitted in a POST body on the server's own page, with a CSRF token. It is never logged, never put in a query string, and never placed in token `claims`.
-- The consent page shows the redirect host and warns when that host is loopback. Dynamic registration can otherwise be aimed at another local port.
+- The consent page shows the redirect host, warns when that host is loopback, and warns that the authorization code will be sent to a non-loopback host. Dynamic registration can otherwise be aimed at another local port or at an attacker's HTTPS callback.
+- `allowed_redirects` optionally limits non-loopback redirect hosts or exact URIs at registration and authorization. Omit it to keep the local default. Hosted servers should set it. Loopback redirects stay allowed.
 - HTTPS is required for every non-loopback deployment.
 - Two storage modes: opaque tokens with an encrypted server-side store (Option A, per-session revocation), or a stateless Fernet token that wraps the key (Option B). Whoever holds the Fernet wrapping key can unwrap every token it sealed. Local HTTP servers keep that wrapping key in the OS keyring by default. Remote Option B deployments should pass `fernet_keys` and keep the wrapping key in KMS.
 - `/connect` and `/manage` keep a tight Content-Security-Policy, including a script nonce. The pages load no external fonts, scripts, or images. Secret fields are never prefilled.

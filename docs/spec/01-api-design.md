@@ -75,6 +75,7 @@ class ApiKeyOAuthProvider:
         accepted_scopes: frozenset[str] | None = None,
         form: FormOptions | None = None,
         rate_limit: RateLimit | None = None,
+        allowed_redirects: Sequence[str] | None = None,
     ) -> None: ...
 ```
 
@@ -139,7 +140,7 @@ These defaults exist so a URL-only config works for the clients in [Client compa
 | `refresh_token_rotation` | `"rotate"` | Public clients must have rotated refresh tokens (MCP authorization). `"reuse"` is an explicit escape hatch for Kiro issue #11850. It is off by default. |
 | `refresh_reuse_grace` | 30 seconds | Claude Desktop's managed-MCP docs tell authorization servers that rotate refresh tokens to keep accepting the previous token for at least 30 seconds. |
 | `access_token_ttl` | 1 hour | Short-lived, matching the official simple-auth example's 3600 seconds. |
-| Redirect policy | Exact match against the registered list. Loopback HTTP or HTTPS only. | MCP rule. Cursor's documented web callback `https://www.cursor.com/agents/mcp/oauth/callback` is an HTTPS redirect a DCR client may register. The form shows that host. |
+| Redirect policy | Exact match against the registered list. Loopback HTTP or HTTPS only. Optional `allowed_redirects` of hostnames or exact URIs. | MCP rule. Cursor's documented web callback `https://www.cursor.com/agents/mcp/oauth/callback` is an HTTPS redirect a DCR client may register. The form shows that host. When `allowed_redirects` is omitted, any structurally valid redirect may register, which is the local default. Hosted servers should set the list. Loopback redirects stay allowed even when the list is set. |
 
 `client_registration_options()` on the official-SDK adapter returns `ClientRegistrationOptions(enabled=True, valid_scopes=sorted(accepted_scopes))`. Setting `valid_scopes` is required once the operator enables that field: the SDK rejects registration of a scope outside the list. The default list is the four scopes above, plus any extra scopes the operator passed.
 

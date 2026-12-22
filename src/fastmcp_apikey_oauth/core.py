@@ -182,7 +182,10 @@ class OAuthCore:
         unknown = [scope for scope in scopes if scope not in self.config.accepted_scopes]
         if unknown:
             raise CoreError("invalid_scope", "unknown scope")
-        if redirect_uri not in set(registered_redirects) or not redirect_is_allowed(redirect_uri):
+        if redirect_uri not in set(registered_redirects) or not redirect_is_allowed(
+            redirect_uri,
+            self.config.allowed_redirects,
+        ):
             raise CoreError("invalid_request", "redirect_uri is not registered")
         now = self._now_dt()
         txn_id = secrets.token_urlsafe(32)

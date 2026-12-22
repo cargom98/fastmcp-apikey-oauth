@@ -345,6 +345,7 @@ async def test_non_loopback_redirect_is_allowed_only_for_https(core: OAuthCore) 
     rendered = await core.render_connect(_txn(url))
     assert "Redirect host: www.cursor.com" in rendered.html
     assert LOOPBACK_WARNING not in rendered.html
+    assert "authorization code will be sent to www.cursor.com" in rendered.html
 
 
 async def test_client_name_is_escaped(core: OAuthCore) -> None:

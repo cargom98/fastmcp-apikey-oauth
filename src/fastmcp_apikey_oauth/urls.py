@@ -58,8 +58,13 @@ def validate_resource_url(resource_url: str, base_url: str) -> str:
     return resource_url
 
 
-def redirect_is_allowed(redirect_uri: str) -> bool:
-    """Loopback ``http`` or any ``https`` URL. Matching is exact and happens elsewhere."""
+def redirect_is_allowed(redirect_uri: str, allowed_redirects: tuple[str, ...] | None = None) -> bool:
+    """Loopback ``http`` or any ``https`` URL. Matching is exact and happens elsewhere.
+
+    When ``allowed_redirects`` is set, a non-loopback URI must match an exact
+    URI or a hostname in that list. Loopback redirects stay allowed so local
+    clients keep working.
+    """
 
     if not isinstance(redirect_uri, str) or not redirect_uri or any(c.isspace() for c in redirect_uri):
         return False
@@ -70,9 +75,50 @@ def redirect_is_allowed(redirect_uri: str) -> bool:
         return False
     host = parsed.hostname
     if parsed.scheme == "https":
+        structurally_allowed = True
+    elif parsed.scheme == "http" and host in _LOOPBACK_HOSTS:
+        structurally_allowed = True
+    else:
+        structurally_allowed = False
+    if not structurally_allowed:
+        return False
+    if allowed_redirects is None or is_loopback_host(host):
         return True
-    if parsed.scheme == "http" and host in _LOOPBACK_HOSTS:
-        return True
+    return _matches_allow_list(redirect_uri, host, allowed_redirects)
+
+
+def normalize_allowed_redirects(allowed_redirects: tuple[str, ...] | list[str] | None) -> tuple[str, ...] | None:
+    """Validate an optional redirect allow-list of exact URIs or hostnames."""
+
+    if allowed_redirects is None:
+        return None
+    if isinstance(allowed_redirects, str) or not allowed_redirects:
+        raise ValueError("allowed_redirects must be a non-empty sequence of hosts or redirect URIs")
+    normalized: list[str] = []
+    for entry in allowed_redirects:
+        if not isinstance(entry, str) or not entry or any(c.isspace() for c in entry):
+            raise ValueError("allowed_redirects entries must be hosts or absolute redirect URIs")
+        if "://" in entry:
+            if not redirect_is_allowed(entry):
+                raise ValueError("allowed_redirects URIs must be loopback http or https")
+            normalized.append(entry)
+            continue
+        host = entry.strip().lower().removeprefix("[").removesuffix("]")
+        if not host or "/" in host or ":" in host:
+            raise ValueError("allowed_redirects host entries must be hostnames without a scheme or path")
+        normalized.append(host)
+    return tuple(normalized)
+
+
+def _matches_allow_list(redirect_uri: str, host: str, allowed_redirects: tuple[str, ...]) -> bool:
+    needle_host = host.lower()
+    for entry in allowed_redirects:
+        if "://" in entry:
+            if redirect_uri == entry:
+                return True
+            continue
+        if needle_host == entry:
+            return True
     return False
 
 
