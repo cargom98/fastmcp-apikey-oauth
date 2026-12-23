@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import importlib.util
+
 import pytest
 from tests.conftest import BASE_URL, accept_key
 
@@ -138,7 +140,6 @@ async def test_open_registration_without_an_allow_list(fernet_key: str) -> None:
 
 
 def test_hosted_issuer_requires_an_allow_list_or_opt_in(fernet_key: str) -> None:
-    from fastmcp_apikey_oauth.fastmcp import ApiKeyOAuthProvider as FastMCPProvider
     from fastmcp_apikey_oauth.mcp import ApiKeyOAuthProvider
 
     with pytest.raises(ValueError, match="allowed_redirects"):
@@ -147,6 +148,10 @@ def test_hosted_issuer_requires_an_allow_list_or_opt_in(fernet_key: str) -> None
             validate_key=accept_key(),
             fernet_keys=[fernet_key],
         )
+    if importlib.util.find_spec("fastmcp") is None:
+        return
+    from fastmcp_apikey_oauth.fastmcp import ApiKeyOAuthProvider as FastMCPProvider
+
     with pytest.raises(ValueError, match="allowed_redirects"):
         FastMCPProvider(
             base_url="https://mcp.example.com",
