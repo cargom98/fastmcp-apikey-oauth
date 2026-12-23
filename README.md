@@ -462,7 +462,7 @@ Shared shape for clients that use `mcpServers` and a `url` field:
 
 ## Security posture
 
-- PKCE `S256`, exact `redirect_uri` match, and `iss` on the authorization response.
+- PKCE `S256` verified in the token core, exact `redirect_uri` match, and `iss` on the authorization response.
 - The API key is submitted in a POST body on the server's own page, with a CSRF token. It is never logged, never put in a query string, and never placed in token `claims`.
 - The consent page shows the redirect host, warns when that host is loopback, and warns that the authorization code will be sent to a non-loopback host. Dynamic registration can otherwise be aimed at another local port or at an attacker's HTTPS callback.
 - `allowed_redirects` optionally limits non-loopback redirect hosts or exact URIs at registration and authorization. Omit it to keep the local default. Hosted servers should set it. Loopback redirects stay allowed.

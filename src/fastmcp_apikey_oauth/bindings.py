@@ -6,6 +6,7 @@ redirect policy, or token wrapping.
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 from mcp.server.auth.provider import (
@@ -103,7 +104,11 @@ async def exchange_authorization_code(
     authorization_code: AuthorizationCode,
 ) -> OAuthToken:
     try:
-        issued = await state.core.exchange_code(code=authorization_code.code, client_id=client.client_id)
+        issued = await state.core.exchange_code(
+            code=authorization_code.code,
+            client_id=client.client_id,
+            code_verifier=await _sdk_code_verifier(),
+        )
     except CoreError as exc:
         raise _token_error(exc) from None
     return _oauth_token(issued)
@@ -167,6 +172,39 @@ async def revoke_token(state: SdkState, token: Any) -> None:
     raw = getattr(token, "token", None)
     if isinstance(raw, str) and raw:
         await state.core.revoke(raw)
+
+
+async def _sdk_code_verifier() -> str:
+    """Return the token request's PKCE verifier.
+
+    ``mcp`` 2.x, ``mcp`` 1.x, and FastMCP 4.x verify S256 in ``TokenHandler``
+    and then call ``exchange_authorization_code`` without the verifier. The
+    core still requires it, so this reads the verifier from that handler's
+    request. A missing verifier fails closed.
+    """
+
+    frame = inspect.currentframe()
+    try:
+        while frame is not None:
+            token_request = frame.f_locals.get("token_request")
+            verifier = getattr(token_request, "code_verifier", None)
+            if isinstance(verifier, str) and verifier:
+                return verifier
+            request = frame.f_locals.get("request")
+            form_reader = getattr(request, "form", None)
+            if callable(form_reader):
+                try:
+                    form = await form_reader()
+                except Exception:
+                    form = None
+                if form is not None:
+                    value = form.get("code_verifier")
+                    if isinstance(value, str) and value:
+                        return value
+            frame = frame.f_back
+    finally:
+        del frame
+    return ""
 
 
 def _oauth_token(issued: IssuedTokens) -> OAuthToken:
