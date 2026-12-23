@@ -21,7 +21,7 @@ The visual docs page is [`docs/index.html`](docs/index.html). It is self-contain
 
 ## Install and update
 
-`0.11.0` is the version in this tree. Live installs resolve the latest published release. Package page: [PyPI](https://pypi.org/project/fastmcp-apikey-oauth/).
+`0.12.0` is the version in this tree. Live installs resolve the latest published release. Package page: [PyPI](https://pypi.org/project/fastmcp-apikey-oauth/).
 
 ### stdio wrapper and HTTP proxy: no separate install
 

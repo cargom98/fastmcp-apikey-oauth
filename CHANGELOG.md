@@ -2,7 +2,9 @@
 
 All notable changes to `fastmcp-apikey-oauth` are listed here. The package version in `pyproject.toml` matches `fastmcp_apikey_oauth.__version__`.
 
-## Unreleased
+## v0.12.0 — 2026-12-22
+
+Authorization-code exchange now requires PKCE, Dynamic Client Registration can restrict redirect URIs, and Option A grants can persist in an encrypted SQLite store across restarts. The README and HTML docs also cover install and update.
 
 ### PKCE on code exchange
 
@@ -20,6 +22,10 @@ All notable changes to `fastmcp-apikey-oauth` are listed here. The package versi
 - `SqliteTokenStore` persists Option A grants, refresh tokens, the `jti` denylist, manage transactions, and dynamically registered clients. `MemoryStore` remains the default, so a local process still drops that state on restart unless a store is configured.
 - Every SQLite row payload is Fernet ciphertext under the provider's `fernet_keys`. The wrapping key is not written next to the database. The database file is mode `0600`.
 - `take_*` stays compare-and-delete. A revoked Option A grant stays revoked after the process reopens the same database.
+
+### Install and update docs
+
+- `README.md` and `docs/index.html` describe install and update for the stdio wrapper, HTTP proxy, global CLI, and project library. That includes `uvx` cache pinning with `@latest` or `@0.12.0`, `uv cache clean`, `uv tool` install and upgrade, `uv add` / pip, and `--version`. Updating the package does not delete OS keychain entries.
 
 ## v0.11.0 — 2026-12-22
 
