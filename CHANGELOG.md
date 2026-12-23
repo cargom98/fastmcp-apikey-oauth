@@ -2,9 +2,11 @@
 
 All notable changes to `fastmcp-apikey-oauth` are listed here. The package version in `pyproject.toml` matches `fastmcp_apikey_oauth.__version__`.
 
-## Unreleased
+## v0.13.0 — 2026-12-23
 
-Hosted authorization servers now require a redirect allow-list, and the documented public configuration uses Option A with an external wrapping key. The stdio and proxy loopback `/connect` page now requires the launcher capability URL, and it rejects a non-loopback `Host`.
+**Breaking change:** a non-loopback `base_url` now fails construction unless `allowed_redirects` is set or `allow_open_registration=True` is passed. The stdio and proxy `/connect` page now requires the capability URL.
+
+Hosted authorization servers now require a redirect allow-list, and the documented public configuration uses Option A with an external wrapping key. The stdio and proxy loopback `/connect` page now requires the launcher capability URL, and it rejects a non-loopback `Host`. Both adapters enable the OAuth `/revoke` endpoint.
 
 ### Hosted redirect allow-list
 
