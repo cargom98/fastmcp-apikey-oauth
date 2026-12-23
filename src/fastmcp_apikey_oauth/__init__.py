@@ -33,4 +33,4 @@ __all__ = [
     "get_api_key",
 ]
 
-__version__ = "0.11.0"
+__version__ = "0.12.0"
