@@ -2,7 +2,11 @@
 
 All notable changes to `fastmcp-apikey-oauth` are listed here. The package version in `pyproject.toml` matches `fastmcp_apikey_oauth.__version__`.
 
-## Unreleased
+## v0.14.0 — 2026-12-23
+
+**Breaking change:** loopback is only `localhost`, `127.0.0.1`, and `::1`. A `base_url` of `https://app.localhost` is a non-loopback issuer and requires `allowed_redirects` unless `allow_open_registration=True`. Token exchange now requires the token request `redirect_uri` to match the authorization code.
+
+Loopback redirects, hosted-issuer detection, and proxy HTTP URLs no longer treat `*.localhost` as loopback. Authorization-code exchange binds `redirect_uri` and recovers the PKCE verifier only from the token handler. Dynamic Client Registration is capped, `/register` and `/authorize` are rate-limited, and SQLite capability ids are stored as hashes. GitHub Actions are pinned, launcher logs omit query strings, and proxy headers reject control bytes.
 
 ### Redirect allow-list and consent warning
 
