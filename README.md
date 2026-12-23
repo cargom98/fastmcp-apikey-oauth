@@ -142,7 +142,7 @@ The bearer token and the API key are different credentials. The server must not 
 | Mode | How it works | Revocation |
 | --- | --- | --- |
 | Option B | Stateless Fernet token wraps the API key. The client stores that token. The server holds the wrapping key. | Downstream per-key revocation: rotate or retire the wrapping key that sealed those tokens. |
-| Option A | Opaque tokens. The API key stays in an encrypted server-side store. Pass `token_store=SqliteTokenStore(...)` to keep grants, refresh tokens, revocations, and registered clients across a restart. `MemoryStore` is the in-process Option A store. | Per-session revocation: delete the grant, or `/revoke` once that endpoint is enabled. |
+| Option A | Opaque tokens. The API key stays in an encrypted server-side store. Pass `token_store=SqliteTokenStore(...)` to keep grants, refresh tokens, revocations, and registered clients across a restart. `MemoryStore` is the in-process Option A store. | Per-session revocation: delete the grant, or call `/revoke`. |
 
 Option B is for a single-user localhost process. Option A is the hosted configuration. Details: [Token storage](docs/spec/02-token-storage.md).
 

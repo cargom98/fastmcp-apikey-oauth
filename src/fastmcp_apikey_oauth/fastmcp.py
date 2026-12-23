@@ -41,7 +41,7 @@ from fastmcp_apikey_oauth.config import (
     parse_provider_args,
 )
 from fastmcp_apikey_oauth.core import OAuthCore
-from fastmcp_apikey_oauth.discovery import registration_options, rewrite_discovery_routes
+from fastmcp_apikey_oauth.discovery import registration_options, revocation_options, rewrite_discovery_routes
 from fastmcp_apikey_oauth.enforce import add_manage_auth_tool as _add_manage_auth_tool
 from fastmcp_apikey_oauth.enforce import attach_tool_permissions as _attach_tool_permissions
 from fastmcp_apikey_oauth.errors import ApiKeyOAuthError
@@ -124,6 +124,7 @@ class ApiKeyOAuthProvider(OAuthProvider):
             base_url=config.base_url,
             issuer_url=config.base_url,
             client_registration_options=registration_options(config.accepted_scopes),
+            revocation_options=revocation_options(),
             required_scopes=[],
         )
 

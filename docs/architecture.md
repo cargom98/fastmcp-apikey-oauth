@@ -66,7 +66,7 @@ From `mcp` 2.3.0 `src/mcp/server/auth/routes.py`, as reviewed for this spec:
 | `/authorize` | GET and POST |
 | `/token` | Always |
 | `/register` | When `ClientRegistrationOptions(enabled=True)` |
-| `/revoke` | When revocation options are enabled (off by default; Phase 2) |
+| `/revoke` | Enabled. Both adapters pass `RevocationOptions(enabled=True)` and advertise `revocation_endpoint`. |
 
 Metadata from that SDK advertises `code_challenge_methods_supported: ["S256"]` and `grant_types_supported: ["authorization_code", "refresh_token"]`. `mcp` 2.3.0's builder lists `client_secret_post` and `client_secret_basic` and omits `none`, even though public clients with `token_endpoint_auth_method=none` authenticate. This library's discovery rewrite adds `none`. It does not advertise CIMD.
 

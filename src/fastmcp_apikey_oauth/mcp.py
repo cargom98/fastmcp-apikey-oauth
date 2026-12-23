@@ -50,6 +50,7 @@ from fastmcp_apikey_oauth.discovery import (
     finalize_starlette_app,
     preserved_url,
     registration_options,
+    revocation_options,
 )
 from fastmcp_apikey_oauth.errors import ApiKeyOAuthError
 from fastmcp_apikey_oauth.http import connect_handlers, manage_handlers
@@ -144,6 +145,7 @@ class ApiKeyOAuthProvider:
             issuer_url=preserved_url(self.config.base_url),
             resource_server_url=preserved_url(self.config.resource_url),
             client_registration_options=self.client_registration_options(),
+            revocation_options=revocation_options(),
             validate_token_resource=True,
         )
 
