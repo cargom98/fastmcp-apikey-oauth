@@ -41,6 +41,8 @@ PROXY_KEYCHAIN_NOTICE = (
 )
 STDIO_CONNECTED = "Connected — you can close this tab"
 STDIO_UPDATED = "Updated — you can close this tab"
+CONNECT_PAGE_DENIED = "Open the connect URL printed by the launcher."
+LOOPBACK_HOST_REQUIRED = "This page only accepts a loopback Host."
 EMPTY_API_KEY = "Enter an API key."
 UPDATE_KEY_REQUIRED = "Enter an API key, or keep the stored key."
 UPDATE_RESTART_FAILED = (
@@ -466,11 +468,14 @@ def stdio_connect_page(
     secret_label: str = "Environment variable",
     target_text: str | None = None,
     secret_text: str | None = None,
+    txn_id: str | None = None,
+    action: str = "/connect",
 ) -> str:
     """Password form for the stdio launcher. Each key is a POST field.
 
     When ``allow_keep`` is set, a stored variable can be left blank. The
-    password input is not filled with the stored key.
+    password input is not filled with the stored key. ``txn_id`` is the
+    launcher capability, not an API key.
     """
 
     env_vars = [env_var] if isinstance(env_var, str) else list(env_var)
@@ -501,6 +506,9 @@ def stdio_connect_page(
     shown_notice = STDIO_KEYCHAIN_NOTICE if notice is None else notice
     title = "Update an API key" if allow_keep else "Connect an API key"
     hint = f"<p class='muted'>{escape(STDIO_UPDATE_HINT)}</p>" if allow_keep else ""
+    txn_field = ""
+    if txn_id is not None:
+        txn_field = f'<input type="hidden" name="txn" value="{escape(txn_id, quote=True)}">'
     body = f"""
 {_error_banner(error)}
 <div id="step-key">
@@ -510,7 +518,8 @@ def stdio_connect_page(
 <p class="meta">{escape(target_label)}: <span class="mono">{escape(shown_target)}</span></p>
 <p class="meta">{escape(secret_label)}: <span class="mono">{escape(env_label)}</span></p>
 {hint}
-<form method="post" action="/connect" data-ajax="step1">
+<form method="post" action="{escape(action, quote=True)}" data-ajax="step1">
+  {txn_field}
   <input type="hidden" name="csrf_token" value="{escape(csrf_token, quote=True)}">
   <input type="hidden" name="step" value="key">
   {"".join(fields)}
@@ -518,7 +527,7 @@ def stdio_connect_page(
   <button type="submit">Test and continue</button>
 </form>
 </div>
-{_permissions_shell(csrf_token=csrf_token, action="/connect")}
+{_permissions_shell(csrf_token=csrf_token, action=action, txn_id=txn_id)}
 """
     return _document(title, body, nonce=nonce)
 

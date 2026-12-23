@@ -20,11 +20,13 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import FrameType
 from typing import IO, Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastmcp_apikey_oauth.form import (
+    CONNECT_PAGE_DENIED,
     EMPTY_API_KEY,
     KEY_REJECTED,
+    LOOPBACK_HOST_REQUIRED,
     PROBE_FAILED,
     PROBE_TIMEOUT,
     UPDATE_KEY_REQUIRED,
@@ -440,6 +442,8 @@ def begin_stdio_connect(
     for value in stored_secrets.values():
         register_secret(value)
     csrf_token = secrets.token_urlsafe(32)
+    capability = secrets.token_urlsafe(32)
+    connect_action = "/connect?" + urlencode({"txn": capability})
     submitted = threading.Event()
     result: dict[str, Any] = {}
     pending: dict[str, Any] = {}
@@ -497,6 +501,8 @@ def begin_stdio_connect(
             secret_label=secret_label,
             target_text=target_text,
             secret_text=secret_text,
+            txn_id=capability,
+            action=connect_action,
         )
 
     def permissions_html(nonce: str, error: str | None = None) -> str:
@@ -511,6 +517,8 @@ def begin_stdio_connect(
             instructions=UPDATE_PERMISSIONS_INSTRUCTIONS if saved is not None else None,
             error=error,
             stdio=True,
+            txn_id=capability,
+            action=connect_action,
         )
 
     class ConnectHandler(BaseHTTPRequestHandler):
@@ -520,11 +528,16 @@ def begin_stdio_connect(
             eprint(format % args, stderr)
 
         def do_GET(self) -> None:
+            if not self._guard_host():
+                return
             parsed = urlsplit(self.path)
             if parsed.path != "/connect":
                 self._send(404, message_page("Not found"))
                 return
             nonce = secrets.token_urlsafe(16)
+            if not _capability_ok(_query_value(parsed, "txn"), capability):
+                self._send(400, message_page(CONNECT_PAGE_DENIED))
+                return
             if "api_key" in parse_qs(parsed.query, keep_blank_values=True):
                 self._send(400, form_html(nonce, KEY_REJECTED), nonce=nonce)
                 return
@@ -536,14 +549,22 @@ def begin_stdio_connect(
         def do_POST(self) -> None:
             parsed = urlsplit(self.path)
             wants_json = wants_json_response(self.headers.get("Accept"))
+            if not self._guard_host():
+                return
             if parsed.path != "/connect":
                 self._send(404, message_page("Not found"))
                 return
             nonce = secrets.token_urlsafe(16)
+            fields = self._read_form()
+            presented = _query_value(parsed, "txn")
+            if presented is None and fields is not None:
+                presented = _first(fields.get("txn"))
+            if not _capability_ok(presented, capability):
+                self._deny_capability(wants_json=wants_json)
+                return
             if "api_key" in parse_qs(parsed.query, keep_blank_values=True):
                 self._reject_key(nonce, KEY_REJECTED, wants_json=wants_json)
                 return
-            fields = self._read_form()
             if fields is None:
                 self._reject_key(nonce, KEY_REJECTED, wants_json=wants_json)
                 return
@@ -557,6 +578,23 @@ def begin_stdio_connect(
                 self._save_permissions(fields)
                 return
             self._accept_keys(fields, nonce=nonce, wants_json=wants_json)
+
+        def _guard_host(self) -> bool:
+            address = self.server.server_address
+            if not isinstance(address, tuple) or len(address) < 2:
+                self._send(400, message_page(LOOPBACK_HOST_REQUIRED))
+                return False
+            port = int(address[1])
+            if _loopback_host_ok(self.headers.get("Host"), port):
+                return True
+            self._send(400, message_page(LOOPBACK_HOST_REQUIRED))
+            return False
+
+        def _deny_capability(self, *, wants_json: bool) -> None:
+            if wants_json:
+                self._send_json(400, error_payload(CONNECT_PAGE_DENIED))
+                return
+            self._send(400, message_page(CONNECT_PAGE_DENIED))
 
         def _reject_key(self, nonce: str, message: str, *, wants_json: bool) -> None:
             if wants_json:
@@ -605,6 +643,8 @@ def begin_stdio_connect(
                     csrf_token=csrf_token,
                     policy=display_policy(saved, tools),
                     instructions=UPDATE_PERMISSIONS_INSTRUCTIONS if saved is not None else None,
+                    txn_id=capability,
+                    action=connect_action,
                 )
                 self._send_json(200, payload, csrf=True, nonce=nonce)
                 return
@@ -723,7 +763,7 @@ def begin_stdio_connect(
         raise StdioLaunchError("stdio connect server must bind 127.0.0.1")
     thread = threading.Thread(target=server.serve_forever, name="stdio-connect", daemon=True)
     thread.start()
-    url = f"http://127.0.0.1:{int(port)}/connect"
+    url = f"http://127.0.0.1:{int(port)}/connect?" + urlencode({"txn": capability})
     if announce:
         eprint(f"Opening {url} ...", stderr)
     if on_listen is not None:
@@ -998,6 +1038,26 @@ def _first(values: list[str] | None) -> str | None:
     if not values:
         return None
     return values[0]
+
+
+def _query_value(parsed: Any, name: str) -> str | None:
+    return _first(parse_qs(parsed.query, keep_blank_values=True).get(name))
+
+
+def _capability_ok(presented: str | None, expected: str) -> bool:
+    if not presented:
+        return False
+    try:
+        return hmac.compare_digest(presented, expected)
+    except (TypeError, ValueError):
+        return False
+
+
+def _loopback_host_ok(host_header: str | None, port: int) -> bool:
+    if not host_header:
+        return False
+    host = host_header.strip().lower()
+    return host in {f"127.0.0.1:{port}", f"localhost:{port}"}
 
 
 def _cookie_value(header: str | None, name: str) -> str | None:

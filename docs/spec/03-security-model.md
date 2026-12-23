@@ -48,6 +48,8 @@ DCR lets any client that can reach `/register` attach a loopback redirect. Cloud
 
 The official simple-auth example has no CSRF token on its login form. This library requires one: a cookie scoped to the server origin, `SameSite=Lax`, `HttpOnly`, `Secure` when the scheme is `https`, and a matching hidden field. `POST /connect` without a match returns 400 and does not call `validate_key`.
 
+The stdio and proxy launcher binds `127.0.0.1` and opens `/connect?txn=...`. That `txn` is a session capability, not an API key. `GET /connect` without it does not render the form and does not set the CSRF cookie. The handler accepts only `Host: 127.0.0.1:<port>` or `Host: localhost:<port>`.
+
 `/manage` uses the same cookie and the same response headers. Its transaction id is single-use, expires after 10 minutes, and is bound to an active access token. The URL does not contain the API key or the bearer token. A rejected `validate_key` leaves the stored grant unchanged. Step 2 HTML does not include the key.
 
 Clients should send and check OAuth `state`. The library stores `state` with the transaction and returns it unchanged on the redirect. It does not invent `state` when the client omitted it.
@@ -96,6 +98,8 @@ Authorization codes are single-use. A replay returns `invalid_grant`.
 | Server logs and crash dumps | Redaction requirements above. | A dependency that logs request bodies can bypass the app logger. Phase 1 tests grep the library's own log records. |
 | Open redirect | Redirect target comes from the registered URI, not from a free query parameter on `/connect`. | A registration bug that stores an unvalidated URI. |
 | Phishing page that imitates `/connect` | The form is on the server's origin. Document the URL the user should see. | Users can still be sent to a different host. The IDE should open the authorization URL itself. |
+| Another local process opens the stdio or proxy `/connect` page | The launcher URL carries an unguessable `txn`. The form and CSRF cookie are withheld until that capability is presented. | A process that can read the launcher URL or the browser can still open the page. |
+| DNS rebinding against the loopback launcher | `Host` must be `127.0.0.1:<port>` or `localhost:<port>`. | Browser DNS-rebinding defenses still vary. |
 | Replay of an authorization code | Single-use take. | Clocks skewed past the TTL. TTL is 60 seconds. |
 | Kiro (or another client) losing PKCE `code_verifier` | Server still requires `S256`. It does not fall back to plain PKCE. | The user signs in again. See issue #9150. |
 | Refresh rotation not persisted by the client | Default stays spec-compliant (rotate). `"reuse"` is opt-in. | Opt-in reuse means a stolen refresh token works until the refresh TTL. |

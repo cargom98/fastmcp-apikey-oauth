@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sys
-import threading
 
 import httpx
 import pytest
@@ -29,7 +28,7 @@ from fastmcp_apikey_oauth.form import (
 )
 from fastmcp_apikey_oauth.http import connect_handlers, manage_handlers
 from fastmcp_apikey_oauth.permissions import ToolInfo
-from fastmcp_apikey_oauth.stdio import prompt_for_stdio_connect
+from fastmcp_apikey_oauth.stdio import begin_stdio_connect
 
 WRONG_KEY = "sk-wrong-VERY-UNIQUE-KEY-aa11"
 SECOND_ENV = "OTHER_API_KEY"
@@ -272,139 +271,102 @@ async def test_http_manage_json_step1_and_html_fallback(fernet_key: str) -> None
 
 def test_stdio_json_step1_and_html_fallback(memory_keyring: MemoryKeyring) -> None:
     _ = memory_keyring
-    port_box: dict[str, int] = {}
-    ready = threading.Event()
-    outcome: dict[str, object] = {}
-
-    def on_listen(port: int) -> None:
-        port_box["port"] = port
-        ready.set()
-
-    def run_prompt() -> None:
-        outcome["result"] = prompt_for_stdio_connect(
-            service_name=SERVICE,
-            env_var=[ENV_VAR, SECOND_ENV],
-            command=_fake_mcp_command(),
-            timeout=12,
-            open_browser=False,
-            on_listen=on_listen,
-        )
-
-    thread = threading.Thread(target=run_prompt)
-    thread.start()
-    assert ready.wait(5)
-    base = f"http://127.0.0.1:{port_box['port']}"
-    with httpx.Client(base_url=base, timeout=8) as client:
-        page = client.get("/connect")
-        nonce = _nonce(page.text)
-        _assert_csp(page.headers, nonce)
-        _assert_secret_toggle(page.text, count=2)
-        csrf = page.cookies["apikey_oauth_csrf"]
-        failed = client.post(
-            "/connect",
-            data={"csrf_token": csrf, "step": "key", "api_key": "   ", f"api_key__{SECOND_ENV}": API_KEY},
-            headers=JSON_ACCEPT,
-        )
-        assert failed.status_code == 400
-        assert failed.json()["ok"] is False
-        assert WRONG_KEY not in failed.text
-        assert API_KEY not in failed.text
-        probed = client.post(
-            "/connect",
-            data={
-                "csrf_token": csrf,
-                "step": "key",
-                "api_key": API_KEY,
-                f"api_key__{SECOND_ENV}": API_KEY,
-            },
-            headers=JSON_ACCEPT,
-        )
-        assert probed.status_code == 200
-        body = probed.json()
-        assert body["ok"] is True
-        names = {tool["name"]: tool for tool in body["tools"]}
-        assert names["lookup_item"]["enabled"] is True
-        assert names["remove_item"]["enabled"] is False
-        assert API_KEY not in probed.text
-        saved = client.post(
-            "/connect",
-            data={"csrf_token": csrf, "step": "permissions", "tool": "lookup_item"},
-        )
-        assert saved.status_code == 200
-        assert API_KEY not in saved.text
-    thread.join(5)
-    assert not thread.is_alive()
-
-    port_box = {}
-    ready = threading.Event()
-
-    def run_probe_fail() -> None:
-        try:
-            prompt_for_stdio_connect(
-                service_name="demo-fail",
-                env_var=ENV_VAR,
-                command=[sys.executable, "-c", "raise SystemExit(3)"],
-                timeout=4,
-                open_browser=False,
-                on_listen=on_listen,
+    session = begin_stdio_connect(
+        service_name=SERVICE,
+        env_var=[ENV_VAR, SECOND_ENV],
+        command=_fake_mcp_command(),
+        open_browser=False,
+    )
+    try:
+        with httpx.Client(timeout=8) as client:
+            page = client.get(session.url)
+            nonce = _nonce(page.text)
+            _assert_csp(page.headers, nonce)
+            _assert_secret_toggle(page.text, count=2)
+            csrf = page.cookies["apikey_oauth_csrf"]
+            failed = client.post(
+                session.url,
+                data={"csrf_token": csrf, "step": "key", "api_key": "   ", f"api_key__{SECOND_ENV}": API_KEY},
+                headers=JSON_ACCEPT,
             )
-        except Exception:
-            return
+            assert failed.status_code == 400
+            assert failed.json()["ok"] is False
+            assert WRONG_KEY not in failed.text
+            assert API_KEY not in failed.text
+            probed = client.post(
+                session.url,
+                data={
+                    "csrf_token": csrf,
+                    "step": "key",
+                    "api_key": API_KEY,
+                    f"api_key__{SECOND_ENV}": API_KEY,
+                },
+                headers=JSON_ACCEPT,
+            )
+            assert probed.status_code == 200
+            body = probed.json()
+            assert body["ok"] is True
+            names = {tool["name"]: tool for tool in body["tools"]}
+            assert names["lookup_item"]["enabled"] is True
+            assert names["remove_item"]["enabled"] is False
+            assert API_KEY not in probed.text
+            saved = client.post(
+                session.url,
+                data={"csrf_token": csrf, "step": "permissions", "tool": "lookup_item"},
+            )
+            assert saved.status_code == 200
+            assert API_KEY not in saved.text
+        assert session.submitted.wait(5)
+    finally:
+        session.close()
 
-    thread = threading.Thread(target=run_probe_fail)
-    thread.start()
-    assert ready.wait(5)
-    base = f"http://127.0.0.1:{port_box['port']}"
-    with httpx.Client(base_url=base, timeout=8) as client:
-        page = client.get("/connect")
-        csrf = page.cookies["apikey_oauth_csrf"]
-        failed = client.post(
-            "/connect",
-            data={"csrf_token": csrf, "step": "key", "api_key": WRONG_KEY},
-            headers=JSON_ACCEPT,
-        )
-        assert failed.status_code == 400
-        assert failed.json()["error"] == PROBE_FAILED
-        assert WRONG_KEY not in failed.text
-        retry = client.get("/connect")
-        assert 'type="password"' in retry.text
-        assert WRONG_KEY not in retry.text
-    thread.join(6)
-    assert not thread.is_alive()
+    fail_session = begin_stdio_connect(
+        service_name="demo-fail",
+        env_var=ENV_VAR,
+        command=[sys.executable, "-c", "raise SystemExit(3)"],
+        open_browser=False,
+    )
+    try:
+        with httpx.Client(timeout=8) as client:
+            page = client.get(fail_session.url)
+            csrf = page.cookies["apikey_oauth_csrf"]
+            failed = client.post(
+                fail_session.url,
+                data={"csrf_token": csrf, "step": "key", "api_key": WRONG_KEY},
+                headers=JSON_ACCEPT,
+            )
+            assert failed.status_code == 400
+            assert failed.json()["error"] == PROBE_FAILED
+            assert WRONG_KEY not in failed.text
+            retry = client.get(fail_session.url)
+            assert 'type="password"' in retry.text
+            assert WRONG_KEY not in retry.text
+    finally:
+        fail_session.close()
 
-    port_box = {}
-    ready = threading.Event()
-    outcome = {}
-
-    def run_html() -> None:
-        outcome["result"] = prompt_for_stdio_connect(
-            service_name="demo-html",
-            env_var=ENV_VAR,
-            command=_fake_mcp_command(),
-            timeout=12,
-            open_browser=False,
-            on_listen=on_listen,
-        )
-
-    thread = threading.Thread(target=run_html)
-    thread.start()
-    assert ready.wait(5)
-    base = f"http://127.0.0.1:{port_box['port']}"
-    with httpx.Client(base_url=base, timeout=8) as client:
-        page = client.get("/connect")
-        csrf = page.cookies["apikey_oauth_csrf"]
-        probed = client.post("/connect", data={"csrf_token": csrf, "step": "key", "api_key": API_KEY})
-        assert probed.status_code == 200
-        assert "text/html" in probed.headers["content-type"]
-        assert "Choose tool permissions" in probed.text
-        assert API_KEY not in probed.text
-        saved = client.post(
-            "/connect",
-            data={"csrf_token": csrf, "step": "permissions", "tool": "lookup_item"},
-        )
-        assert saved.status_code == 200
-    thread.join(5)
-    assert not thread.is_alive()
+    html_session = begin_stdio_connect(
+        service_name="demo-html",
+        env_var=ENV_VAR,
+        command=_fake_mcp_command(),
+        open_browser=False,
+    )
+    try:
+        with httpx.Client(timeout=8) as client:
+            page = client.get(html_session.url)
+            csrf = page.cookies["apikey_oauth_csrf"]
+            probed = client.post(html_session.url, data={"csrf_token": csrf, "step": "key", "api_key": API_KEY})
+            assert probed.status_code == 200
+            assert "text/html" in probed.headers["content-type"]
+            assert "Choose tool permissions" in probed.text
+            assert API_KEY not in probed.text
+            saved = client.post(
+                html_session.url,
+                data={"csrf_token": csrf, "step": "permissions", "tool": "lookup_item"},
+            )
+            assert saved.status_code == 200
+        assert html_session.submitted.wait(5)
+    finally:
+        html_session.close()
 
 
 @pytest.fixture

@@ -188,6 +188,8 @@ def test_proxy_deferred_connect_hot_swaps(tmp_path: Path) -> None:
         listed = _read_rpc(process, timeout=2)
         assert [tool["name"] for tool in listed["result"]["tools"]] == ["connect_api_key"]
         url = _wait_for_connect_url(process)
+        assert "txn=" in url
+        assert API_KEY not in url
         with httpx.Client(timeout=5) as client:
             page = client.get(url)
             assert page.status_code == 200
@@ -243,6 +245,7 @@ def test_proxy_update_tool_returns_connect_url(tmp_path: Path) -> None:
         text = called["result"]["content"][0]["text"]
         assert "http://127.0.0.1:" in text
         assert "/connect" in text
+        assert "txn=" in text
         assert API_KEY not in text
     finally:
         _stop(process)
@@ -365,8 +368,10 @@ def _wait_for_connect_url(process: subprocess.Popen[bytes]) -> str:
         collected += line
         if "http://127.0.0.1:" in line and "/connect" in line:
             start = line.index("http://127.0.0.1:")
-            end = line.index("/connect") + len("/connect")
-            return line[start:end]
+            rest = line[start:]
+            url = rest.split(" ...", 1)[0].strip()
+            assert "txn=" in url
+            return url
         if not line and process.poll() is not None:
             break
     raise AssertionError(f"connect URL not found in stderr: {collected}")
