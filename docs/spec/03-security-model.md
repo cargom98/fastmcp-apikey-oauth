@@ -32,17 +32,17 @@ It is not a scoped OAuth grant to the upstream API. A typical API key can do eve
 
 ### PKCE `S256`
 
-Clients must use PKCE and must use `S256` when they can. If metadata lacks `code_challenge_methods_supported`, clients must stop. This server advertises only `S256` and rejects every other method. The official SDK compares `base64url(sha256(code_verifier))` to the stored challenge. The library still persists the challenge on the code so a store bug cannot drop it.
+Clients must use PKCE and must use `S256` when they can. If metadata lacks `code_challenge_methods_supported`, clients must stop. This server advertises only `S256` and rejects every other method. The official SDK compares `base64url(sha256(code_verifier))` to the stored challenge. The library persists the challenge on the code and `exchange_code` verifies the verifier itself. A missing, empty, or mismatched verifier is `invalid_grant`. The SDK adapters recover the verifier from the token request because `mcp` 2.x, `mcp` 1.x, and FastMCP 4.x do not pass it into `exchange_authorization_code`.
 
 ### Exact `redirect_uri` matching
 
-The authorization server must validate redirect URIs exactly, against the set registered for that client. The SDK's `validate_redirect_uri` does this. The library additionally rejects registration of a redirect that is not loopback (`localhost`, `127.0.0.1`, `[::1]`) with scheme `http`, or an `https` URL.
+The authorization server must validate redirect URIs exactly, against the set registered for that client. The SDK's `validate_redirect_uri` does this. The library additionally rejects registration of a redirect that is not loopback (`localhost`, `127.0.0.1`, `[::1]`) with scheme `http`, or an `https` URL. An optional `allowed_redirects` list of hostnames or exact URIs is enforced at registration and at authorization. When it is omitted, the previous open HTTPS rule stays in place so local setups do not change. Loopback redirects remain allowed when the list is set. Hosted deployments should set the list.
 
 `localhost` and `127.0.0.1` are different strings. Both are legal. A client that registers one and later sends the other fails the match. Kiro documents that they are not interchangeable. Claude Code v2.1.229 sent `http://127.0.0.1:PORT/callback` and v2.1.231 restored `http://localhost:PORT/callback`; servers that exact-match must accept the form the client actually registers.
 
 ### Loopback warning on the consent page
 
-DCR lets any client that can reach `/register` attach a loopback redirect. Cloudflare's workers-oauth-provider consent guidance says the page must show the redirect hostname and should warn on localhost. This library does both, on every `/connect` render, including HTTPS redirects such as Cursor's documented web callback `https://www.cursor.com/agents/mcp/oauth/callback`. The user sees the host before they type the key. Client-supplied names are escaped.
+DCR lets any client that can reach `/register` attach a loopback redirect. Cloudflare's workers-oauth-provider consent guidance says the page must show the redirect hostname and should warn on localhost. This library does both, on every `/connect` render, including HTTPS redirects such as Cursor's documented web callback `https://www.cursor.com/agents/mcp/oauth/callback`. A non-loopback host is shown in a warning that says the authorization code will be sent there. The user sees the host before they type the key. Client-supplied names are escaped.
 
 ### CSRF on the API-key form
 

@@ -235,6 +235,19 @@ async def _dance(client: httpx.AsyncClient, *, verifier_ok: bool = True, scopes:
     assert API_KEY not in posted.headers["location"]
     code = query["code"][0]
 
+    missing = await client.post(
+        "/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": "http://127.0.0.1:9876/callback",
+            "client_id": client_id,
+            "resource": "http://127.0.0.1:8765/mcp",
+        },
+    )
+    assert missing.status_code in {400, 401}
+    assert missing.json()["error"] in {"invalid_grant", "invalid_request"}
+
     bad = await client.post(
         "/token",
         data={
@@ -487,6 +500,67 @@ def test_access_token_claims_do_not_contain_the_key(fernet_key: str) -> None:
         dumped = token.model_dump_json()
         assert API_KEY not in dumped
         assert API_KEY not in json.dumps(token.claims)
+
+    try:
+        from mcp.server.auth.provider import AccessToken  # noqa: F401
+    except ImportError:
+        pytest.skip("mcp is not installed")
+    asyncio.run(scenario())
+
+
+def test_adapter_exchange_without_a_token_request_fails_closed(fernet_key: str) -> None:
+    import asyncio
+
+    from fastmcp_apikey_oauth.core import pkce_s256
+    from fastmcp_apikey_oauth.mcp import ApiKeyOAuthProvider
+
+    provider = ApiKeyOAuthProvider(
+        base_url="http://127.0.0.1:8765",
+        validate_key=lambda api_key: None if api_key == API_KEY else (_ for _ in ()).throw(ValueError("no")),
+        fernet_keys=[fernet_key],
+    )
+
+    async def scenario() -> None:
+        from mcp.server.auth.provider import TokenError
+        from mcp.shared.auth import OAuthClientInformationFull
+        from pydantic import AnyUrl
+
+        url = await provider._state.core.begin_authorization(
+            client_id="c",
+            client_name="n",
+            redirect_uri="http://127.0.0.1:9/cb",
+            registered_redirects=["http://127.0.0.1:9/cb"],
+            redirect_uri_provided_explicitly=True,
+            state=None,
+            code_challenge=pkce_s256("verifier-value-which-is-long-enough"),
+            code_challenge_method="S256",
+            resource="http://127.0.0.1:8765/mcp",
+            scopes=["openid"],
+        )
+        txn = url.split("txn=", 1)[1]
+        rendered = await provider._state.core.render_connect(txn)
+        submitted = await provider._state.core.submit_key(
+            txn_id=txn,
+            api_key=API_KEY,
+            form_csrf=rendered.csrf_token,
+            cookie_csrf=rendered.csrf_token,
+            client_ip="127.0.0.1",
+            api_key_in_query=False,
+        )
+        assert submitted.redirect_url is not None
+        code = submitted.redirect_url.split("code=")[1].split("&")[0]
+        client = OAuthClientInformationFull(
+            client_id="c",
+            redirect_uris=[AnyUrl("http://127.0.0.1:9/cb")],
+        )
+        loaded = await provider.load_authorization_code(client, code)
+        assert loaded is not None
+        with pytest.raises(TokenError) as raised:
+            await provider.exchange_authorization_code(client, loaded)
+        assert raised.value.error == "invalid_grant"
+        assert raised.value.error_description == "PKCE verification failed"
+        still = await provider.load_authorization_code(client, code)
+        assert still is not None
 
     try:
         from mcp.server.auth.provider import AccessToken  # noqa: F401

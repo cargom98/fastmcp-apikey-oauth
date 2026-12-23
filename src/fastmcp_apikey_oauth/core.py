@@ -182,7 +182,10 @@ class OAuthCore:
         unknown = [scope for scope in scopes if scope not in self.config.accepted_scopes]
         if unknown:
             raise CoreError("invalid_scope", "unknown scope")
-        if redirect_uri not in set(registered_redirects) or not redirect_is_allowed(redirect_uri):
+        if redirect_uri not in set(registered_redirects) or not redirect_is_allowed(
+            redirect_uri,
+            self.config.allowed_redirects,
+        ):
             raise CoreError("invalid_request", "redirect_uri is not registered")
         now = self._now_dt()
         txn_id = secrets.token_urlsafe(32)
@@ -475,7 +478,11 @@ class OAuthCore:
             peeked = await self.store.peek_authorization_code(code)
             if peeked is None or peeked.client_id != client_id or self._expired(peeked.expires_at):
                 raise CoreError("invalid_grant", "authorization code is not valid")
-            if code_verifier is not None and not pkce_matches(code_verifier, peeked.code_challenge):
+            if peeked.code_challenge_method != "S256" or not peeked.code_challenge:
+                raise CoreError("invalid_grant", "PKCE verification failed")
+            if not isinstance(code_verifier, str) or not code_verifier:
+                raise CoreError("invalid_grant", "PKCE verification failed")
+            if not pkce_matches(code_verifier, peeked.code_challenge):
                 raise CoreError("invalid_grant", "PKCE verification failed")
             record = await self.store.take_authorization_code(code)
             if record is None:

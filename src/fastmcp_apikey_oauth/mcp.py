@@ -76,6 +76,7 @@ class ApiKeyOAuthProvider:
         accepted_scopes: frozenset[str] | None = None,
         form: FormOptions | None = None,
         rate_limit: RateLimit | None = None,
+        allowed_redirects: Sequence[str] | None = None,
         list_tools: Any = None,
         mcp: Any = None,
         server: Any = None,
@@ -95,6 +96,7 @@ class ApiKeyOAuthProvider:
             accepted_scopes=accepted_scopes,
             form=form,
             rate_limit=rate_limit,
+            allowed_redirects=allowed_redirects,
         )
         self.config = config
         self._state = SdkState(OAuthCore(config, list_tools=list_tools))

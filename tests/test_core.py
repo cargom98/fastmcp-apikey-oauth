@@ -177,6 +177,10 @@ async def test_code_exchange_pkce_and_single_use(core: OAuthCore) -> None:
     assert API_KEY not in peeked.secret
     with pytest.raises(Exception, match="PKCE"):
         await core.exchange_code(code=code, client_id="client", code_verifier="wrong-verifier-value-here")
+    with pytest.raises(Exception, match="PKCE"):
+        await core.exchange_code(code=code, client_id="client", code_verifier="")
+    with pytest.raises(Exception, match="PKCE"):
+        await core.exchange_code(code=code, client_id="client")
     issued = await core.exchange_code(code=code, client_id="client", code_verifier=verifier)
     with pytest.raises(Exception, match="not valid"):
         await core.exchange_code(code=code, client_id="client", code_verifier=verifier)
@@ -345,6 +349,7 @@ async def test_non_loopback_redirect_is_allowed_only_for_https(core: OAuthCore) 
     rendered = await core.render_connect(_txn(url))
     assert "Redirect host: www.cursor.com" in rendered.html
     assert LOOPBACK_WARNING not in rendered.html
+    assert "authorization code will be sent to www.cursor.com" in rendered.html
 
 
 async def test_client_name_is_escaped(core: OAuthCore) -> None:
