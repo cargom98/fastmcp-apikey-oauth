@@ -530,7 +530,7 @@ attach_tool_permissions(mcp, provider)</pre></div>
           </tr>
         </tbody>
       </table>
-      <p class="note">PKCE S256 verified when the code is exchanged, exact redirect URI match, CSRF on <code>/connect</code>, and no API key in logs, query strings, or token claims. This removes the key from MCP config. It does not create a scoped upstream OAuth grant.</p>
+      <p class="note">PKCE S256 verified when the code is exchanged, exact redirect URI match, optional redirect allow-list, CSRF on <code>/connect</code>, and no API key in logs, query strings, or token claims. This removes the key from MCP config. It does not create a scoped upstream OAuth grant.</p>
     </section>
 
     <section id="cli">

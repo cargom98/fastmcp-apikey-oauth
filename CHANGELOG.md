@@ -9,6 +9,12 @@ All notable changes to `fastmcp-apikey-oauth` are listed here. The package versi
 - `OAuthCore.exchange_code` requires the PKCE `code_verifier` and rejects a missing, empty, or mismatched verifier with `invalid_grant`. S256 remains the only accepted method.
 - The SDK adapters pass that verifier into the core. `mcp` 2.x, `mcp` 1.x, and FastMCP 4.x verify PKCE in the token handler and do not pass the verifier to `exchange_authorization_code`, so the adapter reads it from the token request. Clients that complete PKCE correctly keep working.
 
+### Redirect allow-list
+
+- `ApiKeyOAuthProvider` accepts optional `allowed_redirects`, a list of hostnames or exact redirect URIs. Registration and authorization reject a non-loopback redirect outside that list.
+- Omitting `allowed_redirects` keeps the previous rule: loopback `http` or any `https` redirect may register. Loopback redirects stay allowed when the list is set.
+- `/connect` warns when the redirect host is not loopback and says the authorization code will be sent there.
+
 ## v0.11.0 — 2026-12-22
 
 A local stdio proxy can sit in front of a remote Streamable HTTP MCP server that accepts only a static API-key header. The key stays in the OS keyring and never goes in `mcp.json`.

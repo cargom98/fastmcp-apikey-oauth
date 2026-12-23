@@ -8,7 +8,12 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Literal
 
 from fastmcp_apikey_oauth.keychain import KeychainUnavailable, get_or_create_wrapping_key
-from fastmcp_apikey_oauth.urls import default_resource_url, validate_base_url, validate_resource_url
+from fastmcp_apikey_oauth.urls import (
+    default_resource_url,
+    normalize_allowed_redirects,
+    validate_base_url,
+    validate_resource_url,
+)
 
 if TYPE_CHECKING:
     from fastmcp_apikey_oauth.store import TokenStore
@@ -56,6 +61,7 @@ class ApiKeyOAuthConfig:
     accepted_scopes: frozenset[str]
     form: FormOptions
     rate_limit: RateLimit
+    allowed_redirects: tuple[str, ...] | None
 
     @property
     def option_a(self) -> bool:
@@ -86,6 +92,7 @@ def parse_provider_args(
     accepted_scopes: frozenset[str] | None = None,
     form: FormOptions | None = None,
     rate_limit: RateLimit | None = None,
+    allowed_redirects: Sequence[str] | None = None,
 ) -> ApiKeyOAuthConfig:
     """Validate constructor arguments. The issuer string is not rewritten."""
 
@@ -126,6 +133,7 @@ def parse_provider_args(
         accepted_scopes=scopes,
         form=form or FormOptions(),
         rate_limit=limit,
+        allowed_redirects=normalize_allowed_redirects(None if allowed_redirects is None else tuple(allowed_redirects)),
     )
 
 

@@ -44,7 +44,7 @@ async def register_client(state: SdkState, client_info: OAuthClientInformationFu
     if not redirects:
         raise RegistrationError("invalid_redirect_uri", "at least one redirect URI is required")
     for uri in redirects:
-        if not redirect_is_allowed(uri):
+        if not redirect_is_allowed(uri, state.core.config.allowed_redirects):
             raise RegistrationError(
                 "invalid_redirect_uri",
                 "redirect URI must be loopback http or https",
