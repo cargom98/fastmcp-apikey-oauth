@@ -134,6 +134,7 @@ async def test_two_step_connect_stores_permissions_on_access_and_refresh(fernet_
         code=code,
         client_id="client",
         code_verifier="verifier-value-which-is-long-enough",
+        redirect_uri="http://127.0.0.1:9/callback",
     )
     resolved = await core.resolve_bearer(issued.access_token)
     assert resolved is not None
@@ -191,6 +192,7 @@ async def test_option_a_refresh_keeps_the_saved_policy(fernet_key: str) -> None:
         code=code,
         client_id="client",
         code_verifier="verifier-value-which-is-long-enough",
+        redirect_uri="http://127.0.0.1:9/callback",
     )
     refreshed = await core.exchange_refresh(
         refresh_token=issued.refresh_token,
@@ -254,6 +256,7 @@ async def test_one_step_connect_without_a_tool_source(fernet_key: str) -> None:
         code=code,
         client_id="client",
         code_verifier="verifier-value-which-is-long-enough",
+        redirect_uri="http://127.0.0.1:9/callback",
     )
     resolved = await core.resolve_bearer(issued.access_token)
     assert resolved is not None

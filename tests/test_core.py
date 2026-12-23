@@ -175,15 +175,31 @@ async def test_code_exchange_pkce_and_single_use(core: OAuthCore) -> None:
     assert peeked is not None
     assert peeked.code_challenge == pkce_s256(verifier)
     assert API_KEY not in peeked.secret
+    redirect_uri = "http://127.0.0.1:9/callback"
     with pytest.raises(Exception, match="PKCE"):
-        await core.exchange_code(code=code, client_id="client", code_verifier="wrong-verifier-value-here")
+        await core.exchange_code(
+            code=code,
+            client_id="client",
+            code_verifier="wrong-verifier-value-here",
+            redirect_uri=redirect_uri,
+        )
     with pytest.raises(Exception, match="PKCE"):
-        await core.exchange_code(code=code, client_id="client", code_verifier="")
+        await core.exchange_code(code=code, client_id="client", code_verifier="", redirect_uri=redirect_uri)
     with pytest.raises(Exception, match="PKCE"):
-        await core.exchange_code(code=code, client_id="client")
-    issued = await core.exchange_code(code=code, client_id="client", code_verifier=verifier)
+        await core.exchange_code(code=code, client_id="client", redirect_uri=redirect_uri)
+    issued = await core.exchange_code(
+        code=code,
+        client_id="client",
+        code_verifier=verifier,
+        redirect_uri=redirect_uri,
+    )
     with pytest.raises(Exception, match="not valid"):
-        await core.exchange_code(code=code, client_id="client", code_verifier=verifier)
+        await core.exchange_code(
+            code=code,
+            client_id="client",
+            code_verifier=verifier,
+            redirect_uri=redirect_uri,
+        )
     resolved = await core.resolve_bearer(issued.access_token)
     assert resolved is not None
     assert resolved.api_key == API_KEY
@@ -204,7 +220,12 @@ async def test_refresh_rotation_grace_does_not_mint_a_third_token(core: OAuthCor
     )
     assert submitted.redirect_url is not None
     code = submitted.redirect_url.split("code=")[1].split("&")[0]
-    first = await core.exchange_code(code=code, client_id="client", code_verifier=verifier)
+    first = await core.exchange_code(
+        code=code,
+        client_id="client",
+        code_verifier=verifier,
+        redirect_uri="http://127.0.0.1:9/callback",
+    )
     rotated = await core.exchange_refresh(
         refresh_token=first.refresh_token,
         client_id="client",
@@ -253,7 +274,12 @@ async def test_reuse_mode_keeps_the_refresh_token_and_warns(fernet_key: str, cap
     )
     assert submitted.redirect_url is not None
     code = submitted.redirect_url.split("code=")[1].split("&")[0]
-    issued = await core.exchange_code(code=code, client_id="client", code_verifier=verifier)
+    issued = await core.exchange_code(
+        code=code,
+        client_id="client",
+        code_verifier=verifier,
+        redirect_uri="http://127.0.0.1:9/callback",
+    )
     refreshed = await core.exchange_refresh(
         refresh_token=issued.refresh_token,
         client_id="client",
@@ -288,7 +314,12 @@ async def test_option_a_store_never_sees_the_plaintext_key(fernet_key: str) -> N
     code = submitted.redirect_url.split("code=")[1].split("&")[0]
     peeked = await core.peek_authorization_code(code, "client")
     assert peeked is not None and API_KEY not in peeked.secret
-    issued = await core.exchange_code(code=code, client_id="client", code_verifier=verifier)
+    issued = await core.exchange_code(
+        code=code,
+        client_id="client",
+        code_verifier=verifier,
+        redirect_uri="http://127.0.0.1:9/callback",
+    )
     assert API_KEY not in issued.access_token
     resolved = await core.resolve_bearer(issued.access_token)
     assert resolved is not None and resolved.api_key == API_KEY
@@ -388,3 +419,68 @@ async def test_sync_and_async_validate_key(fernet_key: str) -> None:
         api_key_in_query=False,
     )
     assert result.status_code == 302
+
+
+async def _issue_code(core: OAuthCore, verifier: str) -> str:
+    url = await _begin(core, code_challenge=pkce_s256(verifier))
+    rendered = await core.render_connect(_txn(url))
+    submitted = await core.submit_key(
+        txn_id=_txn(url),
+        api_key=API_KEY,
+        form_csrf=rendered.csrf_token,
+        cookie_csrf=rendered.csrf_token,
+        client_ip="127.0.0.1",
+        api_key_in_query=False,
+    )
+    assert submitted.redirect_url is not None
+    return submitted.redirect_url.split("code=")[1].split("&")[0]
+
+
+async def test_exchange_code_rejects_missing_or_mismatched_redirect_uri(core: OAuthCore) -> None:
+    verifier = "verifier-value-which-is-long-enough"
+    redirect_uri = "http://127.0.0.1:9/callback"
+    code = await _issue_code(core, verifier)
+    with pytest.raises(Exception, match="redirect_uri"):
+        await core.exchange_code(code=code, client_id="client", code_verifier=verifier)
+    with pytest.raises(Exception, match="redirect_uri"):
+        await core.exchange_code(code=code, client_id="client", code_verifier=verifier, redirect_uri="")
+    with pytest.raises(Exception, match="redirect_uri"):
+        await core.exchange_code(
+            code=code,
+            client_id="client",
+            code_verifier=verifier,
+            redirect_uri="http://127.0.0.1:9/other",
+        )
+    peeked = await core.peek_authorization_code(code, "client")
+    assert peeked is not None
+    issued = await core.exchange_code(
+        code=code,
+        client_id="client",
+        code_verifier=verifier,
+        redirect_uri=redirect_uri,
+    )
+    assert issued.access_token
+
+
+async def test_exchange_code_checks_resource_when_the_token_request_includes_it(core: OAuthCore) -> None:
+    verifier = "verifier-value-which-is-long-enough"
+    redirect_uri = "http://127.0.0.1:9/callback"
+    code = await _issue_code(core, verifier)
+    with pytest.raises(Exception, match="resource"):
+        await core.exchange_code(
+            code=code,
+            client_id="client",
+            code_verifier=verifier,
+            redirect_uri=redirect_uri,
+            resource="http://127.0.0.1:8765/other",
+        )
+    peeked = await core.peek_authorization_code(code, "client")
+    assert peeked is not None
+    issued = await core.exchange_code(
+        code=code,
+        client_id="client",
+        code_verifier=verifier,
+        redirect_uri=redirect_uri,
+        resource=BASE_URL + "/mcp",
+    )
+    assert issued.resource == BASE_URL + "/mcp"

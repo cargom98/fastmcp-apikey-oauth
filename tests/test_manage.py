@@ -400,7 +400,12 @@ async def _connect(core: OAuthCore) -> tuple[str, object, object]:
     )
     assert saved.redirect_url is not None
     code = saved.redirect_url.split("code=", 1)[1].split("&", 1)[0]
-    issued = await core.exchange_code(code=code, client_id="client", code_verifier=VERIFIER)
+    issued = await core.exchange_code(
+        code=code,
+        client_id="client",
+        code_verifier=VERIFIER,
+        redirect_uri="http://127.0.0.1:9/callback",
+    )
     return txn, rendered, issued
 
 

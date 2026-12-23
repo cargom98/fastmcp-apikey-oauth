@@ -43,7 +43,7 @@ A 1.x `mcp` extra (`mcp>=1.27,<2`) is allowed for the `FastMCP` adapter. The sam
 | `begin_authorization` | Persist the pending request under a random `txn` (256 bits). Return the `/connect?txn=` URL. TTL default 10 minutes. |
 | `render_connect` | Load `txn`, issue a CSRF token, return HTML. |
 | `submit_key` | Check CSRF and `txn`. Call `validate_key`. On success, create a single-use code. Return the redirect URL including `code`, `state` if present, and `iss`. |
-| `exchange_code` | Require the PKCE `code_verifier`, reject a missing, empty, or mismatched verifier with `invalid_grant`, then take the code once. Issue access and refresh tokens. S256 remains the only accepted method. |
+| `exchange_code` | Require the PKCE `code_verifier` and the token request `redirect_uri`. Reject a missing, empty, or mismatched verifier or redirect URI with `invalid_grant`, then take the code once. When the token request includes `resource`, reject a mismatch with `invalid_grant`. Issue access and refresh tokens. S256 remains the only accepted method. |
 | `exchange_refresh` | Rotate, honoring the grace window in [Token storage](02-token-storage.md). |
 | `resolve_bearer` | Map a bearer token to an in-memory `ResolvedCredential` (API key, client id, resource, expiry, scopes). Return none if invalid. |
 | `revoke` | Option A deletes the record. Option B records a `jti` denylist entry until `exp`, once a denylist exists (Phase 2). |
@@ -190,7 +190,7 @@ HTTP servers that call `attach_tool_permissions` also mount `/manage` and regist
 | `get_client` / `register_client` | DCR. Persist `redirect_uris` exactly. Reject any redirect that is not loopback HTTP or HTTPS. Public clients (`token_endpoint_auth_method="none"`) get no secret. |
 | `authorize` | `begin_authorization`. Return the `/connect` URL. |
 | `load_authorization_code` | Fetch without consuming, so the SDK can read the PKCE challenge. |
-| `exchange_authorization_code` | Pass the token request's `code_verifier` into the core, then consume the code and issue tokens. `mcp` 2.x, `mcp` 1.x, and FastMCP 4.x verify PKCE in `TokenHandler` and do not pass the verifier into this method, so the adapter reads it from that request. |
+| `exchange_authorization_code` | Pass the token request's `code_verifier`, `redirect_uri`, and `resource` into the core, then consume the code and issue tokens. `mcp` 2.x, `mcp` 1.x, and FastMCP 4.x verify PKCE in `TokenHandler` and do not pass those fields into this method, so the adapter reads them from that handler frame only. |
 | `load_refresh_token` / `exchange_refresh_token` | Honor rotation and the grace window. |
 | `load_access_token` | `resolve_bearer` for the SDK's resource-server check. |
 | `revoke_token` | Core `revoke`. |
@@ -240,7 +240,7 @@ FastMCP's `OAuthProxy` (encrypted upstream OAuth tokens, client JWT `jti` pointi
 
 `build_metadata` copies `ClientRegistrationOptions.valid_scopes` into authorization-server `scopes_supported`. `valid_scopes` includes `offline_access` so Dynamic Client Registration accepts Kiro's default set. The rewrite then removes `offline_access` from the advertised list. Protected-resource metadata never receives it (`required_scopes` stays unset). The same rewrite adds `none` to `token_endpoint_auth_methods_supported`, which `mcp` 2.3.0's builder omits even though public clients authenticate. `mcp` 1.x metadata has no `authorization_response_iss_parameter_supported` field; the redirect still carries `iss`.
 
-`mcp` 2.3.0 `TokenHandler` checks PKCE and `redirect_uri` before it calls the provider. It does not pass the token request's `code_verifier` or `resource` into `exchange_authorization_code`. The adapter reads `code_verifier` from that token request and the core verifies S256 itself. This library requires `resource` on the authorization request, stores that audience on the code and the token, and rejects a bearer whose audience is not `resource_url`.
+`mcp` 2.3.0 `TokenHandler` checks PKCE and `redirect_uri` before it calls the provider. It does not pass the token request's `code_verifier`, `redirect_uri`, or `resource` into `exchange_authorization_code`. The adapter reads those fields from the token handler frame, matching module and function, and ignores unrelated frames. The core verifies S256 itself, requires the token `redirect_uri` to match the code, and checks `resource` when the token request includes it. This library requires `resource` on the authorization request, stores that audience on the code and the token, and rejects a bearer whose audience is not `resource_url`.
 
 `mcp` 1.x `FastMCP.streamable_http_app()` takes no keyword arguments. Stateless JSON mode is `settings.stateless_http` and `settings.json_response`.
 
@@ -252,7 +252,7 @@ FastMCP's `OAuthProxy` (encrypted upstream OAuth tokens, client JWT `jti` pointi
 | CSRF mismatch | 400, same generic body |
 | `validate_key` rejects | 401 page, form re-rendered with a generic failure. The upstream error body is not shown. |
 | Rate limit | 429 |
-| PKCE, redirect, or `resource` mismatch | The host SDK's error (`invalid_grant` / `invalid_request`). The core also returns `invalid_grant` when `code_verifier` is missing, empty, or does not match. The library does not weaken those checks. |
+| PKCE, redirect, or `resource` mismatch | The host SDK's error (`invalid_grant` / `invalid_request`). The core also returns `invalid_grant` when `code_verifier` or `redirect_uri` is missing, empty, or does not match, and `invalid_grant` when a token-request `resource` does not match. The library does not weaken those checks. |
 | Scope outside `accepted_scopes` | `invalid_scope` |
 | Bearer does not resolve | `verify_token` returns `None`. The SDK responds 401. |
 
