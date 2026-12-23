@@ -129,10 +129,15 @@ def redirect_host(redirect_uri: str) -> str:
 
 
 def is_loopback_host(host: str) -> bool:
-    """True for the hosts the consent page warns about."""
+    """True only for ``localhost``, ``127.0.0.1``, and ``::1``.
+
+    Names under ``.localhost`` are not loopback. RFC 6761 says those names
+    should resolve to loopback, but that is not universal, and treating them
+    as loopback would skip a redirect allow-list.
+    """
 
     normalized = host.strip().lower().removeprefix("[").removesuffix("]")
-    return normalized in _LOOPBACK_HOSTS or normalized.endswith(".localhost")
+    return normalized in _LOOPBACK_HOSTS
 
 
 def issuer_is_loopback(base_url: str) -> bool:

@@ -374,7 +374,7 @@ mcp = MCPServer("catalog", auth_server_provider=provider, auth=provider.auth_set
 mount_key_form(mcp, provider)</pre></div>
 
       <h3>Hosted server</h3>
-      <p>A public <code>https://mcp.example.com</code> issuer uses Option A, a redirect allow-list, and a wrapping key from the environment or from KMS. The wrapping key is not written to disk. Loopback redirects stay allowed.</p>
+      <p>A public <code>https://mcp.example.com</code> issuer uses Option A, a redirect allow-list, and a wrapping key from the environment or from KMS. The wrapping key is not written to disk. Loopback redirects stay allowed. Loopback is <code>localhost</code>, <code>127.0.0.1</code>, or <code>::1</code>. Names such as <code>anything.localhost</code> are not loopback.</p>
       <div class="code"><button class="copy" type="button">Copy</button><pre>import os
 from fastmcp_apikey_oauth import SqliteTokenStore
 from fastmcp_apikey_oauth.mcp import ApiKeyOAuthProvider

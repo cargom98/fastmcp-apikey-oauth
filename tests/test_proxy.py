@@ -50,6 +50,8 @@ def test_remote_url_requires_https_off_loopback() -> None:
     assert validate_remote_mcp_url("http://localhost:8765/mcp") == "http://localhost:8765/mcp"
     with pytest.raises(ProxyUrlError, match="https"):
         validate_remote_mcp_url("http://mcp.example.com/mcp")
+    with pytest.raises(ProxyUrlError, match="https"):
+        validate_remote_mcp_url("http://app.localhost:8765/mcp")
     with pytest.raises(ProxyUrlError, match="userinfo"):
         validate_remote_mcp_url("https://user:pass@mcp.example.com/mcp")
     with pytest.raises(ProxyUrlError, match="query"):
