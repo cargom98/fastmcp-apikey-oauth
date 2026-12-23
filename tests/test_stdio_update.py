@@ -44,6 +44,7 @@ def test_update_tool_listed_after_deferred_setup(tmp_path: Path) -> None:
         text = _tool_text(called)
         assert "http://127.0.0.1:" in text
         assert "/connect" in text
+        assert "txn=" in text
         assert API_KEY not in text
         assert called["result"].get("isError") is not True
         update_url = _url_from_text(text)
@@ -423,8 +424,9 @@ def _tool_text(message: dict[str, Any]) -> str:
 
 def _url_from_text(text: str) -> str:
     for part in text.split():
-        if part.startswith("http://127.0.0.1:") and part.endswith("/connect"):
-            return part
+        cleaned = part.rstrip(".,)")
+        if cleaned.startswith("http://127.0.0.1:") and "/connect?" in cleaned and "txn=" in cleaned:
+            return cleaned
     raise AssertionError(f"no loopback /connect URL in {text!r}")
 
 

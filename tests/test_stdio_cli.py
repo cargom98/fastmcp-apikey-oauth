@@ -22,7 +22,7 @@ from fastmcp_apikey_oauth.cli import main
 from fastmcp_apikey_oauth.form import PROBE_FAILED, STDIO_CONNECTED, STDIO_KEYCHAIN_NOTICE
 from fastmcp_apikey_oauth.keychain import KEYRING_SERVICE, credential_username, permissions_username
 from fastmcp_apikey_oauth.permissions import ToolPermissionPolicy
-from fastmcp_apikey_oauth.stdio import command_slug, prompt_for_api_key
+from fastmcp_apikey_oauth.stdio import begin_stdio_connect, command_slug, prompt_for_api_key
 from fastmcp_apikey_oauth.stdio_rpc import StdioProbeError, probe_stdio_tools, run_permission_proxy
 
 API_KEY = "sk-stdio-VERY-UNIQUE-API-KEY-7c21"
@@ -136,75 +136,65 @@ def test_cache_hit_skips_browser(tmp_path: Path) -> None:
 
 
 def test_cache_miss_connect_csrf_and_store(memory_keyring: MemoryKeyring) -> None:
-    port_box: dict[str, int] = {}
-    ready = threading.Event()
-    outcome: dict[str, str] = {}
-
-    def on_listen(port: int) -> None:
-        port_box["port"] = port
-        ready.set()
-
-    def run_prompt() -> None:
-        outcome["key"] = prompt_for_api_key(
-            service_name=SERVICE,
-            env_var=ENV_VAR,
-            command=_fake_mcp_command(),
-            timeout=10,
-            open_browser=False,
-            on_listen=on_listen,
-        )
-
-    thread = threading.Thread(target=run_prompt)
-    thread.start()
-    assert ready.wait(5)
-    port = port_box["port"]
-    base = f"http://127.0.0.1:{port}"
-    with httpx.Client(base_url=base, timeout=5) as client:
-        page = client.get("/connect")
-        assert page.status_code == 200
-        assert page.headers["cache-control"] == "no-store"
-        assert 'method="post"' in page.text
-        assert 'type="password"' in page.text
-        assert "Service:" in page.text
-        assert "demo" in page.text
-        assert "fake_mcp_stdio.py" in page.text
-        assert "Environment variable:" in page.text
-        assert ENV_VAR in page.text
-        assert STDIO_KEYCHAIN_NOTICE in page.text
-        assert API_KEY not in page.text
-        csrf = page.cookies["apikey_oauth_csrf"]
-        rejected = client.post(
-            "/connect",
-            data={"csrf_token": "wrong-token", "api_key": API_KEY},
-        )
-        assert rejected.status_code == 400
-        assert memory_keyring.get_password(KEYRING_SERVICE, _username()) is None
-        empty = client.post("/connect", data={"csrf_token": csrf, "api_key": "   "})
-        assert empty.status_code == 400
-        probed = client.post("/connect", data={"csrf_token": csrf, "step": "key", "api_key": API_KEY})
-        assert probed.status_code == 200
-        assert "Choose tool permissions" in probed.text
-        assert 'value="lookup_item"' in probed.text
-        assert 'value="remove_item"' in probed.text
-        assert "checked" in probed.text.split('value="lookup_item"', 1)[1].split(">", 1)[0]
-        assert "checked" not in probed.text.split('value="remove_item"', 1)[1].split(">", 1)[0]
-        assert API_KEY not in probed.text
-        assert memory_keyring.get_password(KEYRING_SERVICE, _username()) is None
-        saved = client.post(
-            "/connect",
-            data={"csrf_token": csrf, "step": "permissions", "tool": "lookup_item"},
-        )
-        assert saved.status_code == 200
-        assert STDIO_CONNECTED in saved.text
-        assert API_KEY not in saved.text
-    thread.join(5)
-    assert not thread.is_alive()
-    assert outcome["key"] == API_KEY
-    assert memory_keyring.get_password(KEYRING_SERVICE, _username()) == API_KEY
-    stored_policy = memory_keyring.get_password(KEYRING_SERVICE, permissions_username(SERVICE))
-    assert stored_policy is not None
-    assert "lookup_item" in stored_policy
-    assert API_KEY not in stored_policy
+    session = begin_stdio_connect(
+        service_name=SERVICE,
+        env_var=ENV_VAR,
+        command=_fake_mcp_command(),
+        open_browser=False,
+    )
+    try:
+        assert "txn=" in session.url
+        assert API_KEY not in session.url
+        base = session.url.split("/connect", 1)[0]
+        with httpx.Client(timeout=5) as client:
+            page = client.get(session.url)
+            assert page.status_code == 200
+            assert page.headers["cache-control"] == "no-store"
+            assert 'method="post"' in page.text
+            assert 'type="password"' in page.text
+            assert "Service:" in page.text
+            assert "demo" in page.text
+            assert "fake_mcp_stdio.py" in page.text
+            assert "Environment variable:" in page.text
+            assert ENV_VAR in page.text
+            assert STDIO_KEYCHAIN_NOTICE in page.text
+            assert API_KEY not in page.text
+            csrf = page.cookies["apikey_oauth_csrf"]
+            rejected = client.post(
+                session.url,
+                data={"csrf_token": "wrong-token", "api_key": API_KEY},
+            )
+            assert rejected.status_code == 400
+            assert memory_keyring.get_password(KEYRING_SERVICE, _username()) is None
+            empty = client.post(session.url, data={"csrf_token": csrf, "api_key": "   "})
+            assert empty.status_code == 400
+            probed = client.post(session.url, data={"csrf_token": csrf, "step": "key", "api_key": API_KEY})
+            assert probed.status_code == 200
+            assert "Choose tool permissions" in probed.text
+            assert 'value="lookup_item"' in probed.text
+            assert 'value="remove_item"' in probed.text
+            assert "checked" in probed.text.split('value="lookup_item"', 1)[1].split(">", 1)[0]
+            assert "checked" not in probed.text.split('value="remove_item"', 1)[1].split(">", 1)[0]
+            assert API_KEY not in probed.text
+            assert memory_keyring.get_password(KEYRING_SERVICE, _username()) is None
+            saved = client.post(
+                session.url,
+                data={"csrf_token": csrf, "step": "permissions", "tool": "lookup_item"},
+            )
+            assert saved.status_code == 200
+            assert STDIO_CONNECTED in saved.text
+            assert API_KEY not in saved.text
+        assert session.submitted.wait(5)
+        stored, policy = session.credentials()
+        assert stored[ENV_VAR] == API_KEY
+        assert memory_keyring.get_password(KEYRING_SERVICE, _username()) == API_KEY
+        stored_policy = memory_keyring.get_password(KEYRING_SERVICE, permissions_username(SERVICE))
+        assert stored_policy is not None
+        assert "lookup_item" in stored_policy
+        assert API_KEY not in stored_policy
+        assert policy.allows("lookup_item")
+    finally:
+        session.close()
     deadline = time.time() + 2
     while time.time() < deadline:
         try:
@@ -360,6 +350,31 @@ def _seed_file_keyring(path: Path, value: str, service: str = SERVICE) -> None:
     )
 
 
+class _StderrCapture:
+    def __init__(self) -> None:
+        self.parts: list[str] = []
+
+    def write(self, text: str) -> int:
+        self.parts.append(text)
+        return len(text)
+
+    def flush(self) -> None:
+        return None
+
+    def text(self) -> str:
+        return "".join(self.parts)
+
+
+def _opening_connect_url(text: str) -> str:
+    for line in text.splitlines():
+        if "Opening http://127.0.0.1:" in line and "/connect" in line:
+            url = line.split("Opening ", 1)[1].split(" ...", 1)[0].strip()
+            assert url.startswith("http://127.0.0.1:")
+            assert "txn=" in url
+            return url
+    raise AssertionError("stdio launcher did not print the ephemeral /connect URL")
+
+
 def _wait_for_connect_url(process: subprocess.Popen[bytes]) -> str:
     assert process.stderr is not None
     deadline = time.time() + 8
@@ -373,6 +388,7 @@ def _wait_for_connect_url(process: subprocess.Popen[bytes]) -> str:
         if "Opening http://127.0.0.1:" in chunk and "/connect" in chunk:
             url = chunk.split("Opening ", 1)[1].split(" ...", 1)[0].strip()
             assert url.startswith("http://127.0.0.1:")
+            assert "txn=" in url
             return url
     raise AssertionError("stdio launcher did not print the ephemeral /connect URL")
 
@@ -531,9 +547,9 @@ def test_subprocess_cache_miss_serves_connect_form(tmp_path: Path) -> None:
 
 
 def test_probe_failure_is_redacted_and_can_be_retried(memory_keyring: MemoryKeyring) -> None:
-    port_box: dict[str, int] = {}
     ready = threading.Event()
     errors: list[BaseException] = []
+    captured = _StderrCapture()
 
     def run_prompt() -> None:
         try:
@@ -543,7 +559,8 @@ def test_probe_failure_is_redacted_and_can_be_retried(memory_keyring: MemoryKeyr
                 command=[sys.executable, "-c", "raise SystemExit(3)"],
                 timeout=3,
                 open_browser=False,
-                on_listen=lambda port: port_box.update(port=port) or ready.set(),
+                stderr=captured,  # type: ignore[arg-type]
+                on_listen=lambda _port: ready.set(),
             )
         except BaseException as exc:
             errors.append(exc)
@@ -551,11 +568,11 @@ def test_probe_failure_is_redacted_and_can_be_retried(memory_keyring: MemoryKeyr
     thread = threading.Thread(target=run_prompt)
     thread.start()
     assert ready.wait(5)
-    base = f"http://127.0.0.1:{port_box['port']}"
-    with httpx.Client(base_url=base, timeout=5) as client:
-        page = client.get("/connect")
+    url = _opening_connect_url(captured.text())
+    with httpx.Client(timeout=5) as client:
+        page = client.get(url)
         csrf = page.cookies["apikey_oauth_csrf"]
-        failed = client.post("/connect", data={"csrf_token": csrf, "step": "key", "api_key": API_KEY})
+        failed = client.post(url, data={"csrf_token": csrf, "step": "key", "api_key": API_KEY})
         assert failed.status_code == 400
         assert PROBE_FAILED in failed.text
         assert API_KEY not in failed.text
@@ -699,7 +716,6 @@ def test_update_probe_failure_keeps_the_stored_key(memory_keyring: MemoryKeyring
         def flush(self) -> None:
             return None
 
-    port_box: dict[str, int] = {}
     ready = threading.Event()
     errors: list[BaseException] = []
 
@@ -718,7 +734,7 @@ def test_update_probe_failure_keeps_the_stored_key(memory_keyring: MemoryKeyring
                 timeout=3,
                 open_browser=False,
                 stderr=_Stderr(),  # type: ignore[arg-type]
-                on_listen=lambda port: port_box.update(port=port) or ready.set(),
+                on_listen=lambda _port: ready.set(),
                 existing_secrets={ENV_VAR: API_KEY},
                 allow_keep=True,
             )
@@ -728,12 +744,12 @@ def test_update_probe_failure_keeps_the_stored_key(memory_keyring: MemoryKeyring
     thread = threading.Thread(target=run)
     thread.start()
     assert ready.wait(5)
-    base = f"http://127.0.0.1:{port_box['port']}"
-    with httpx.Client(base_url=base, timeout=5) as client:
-        page = client.get("/connect")
+    url = _opening_connect_url("".join(stderr_lines))
+    with httpx.Client(timeout=5) as client:
+        page = client.get(url)
         csrf = page.cookies["apikey_oauth_csrf"]
         failed = client.post(
-            "/connect",
+            url,
             data={"csrf_token": csrf, "step": "key", "api_key": NEW_KEY, "keep_api_key": "yes"},
         )
         assert failed.status_code == 400
@@ -865,9 +881,9 @@ def _run_update_form(
 ) -> dict[str, str]:
     from fastmcp_apikey_oauth.stdio import prompt_for_stdio_connect
 
-    port_box: dict[str, int] = {}
     ready = threading.Event()
     errors: list[BaseException] = []
+    captured = _StderrCapture()
     policy = ToolPermissionPolicy.from_json(backend.get_password(KEYRING_SERVICE, permissions_username(SERVICE)))
     stored = backend.get_password(KEYRING_SERVICE, _username())
 
@@ -879,7 +895,8 @@ def _run_update_form(
                 command=_fake_mcp_command(),
                 timeout=10,
                 open_browser=False,
-                on_listen=lambda port: port_box.update(port=port) or ready.set(),
+                stderr=captured,  # type: ignore[arg-type]
+                on_listen=lambda _port: ready.set(),
                 existing_secrets={ENV_VAR: stored} if stored else None,
                 existing_policy=policy if existing_policy else None,
                 permissions_only=permissions_only,
@@ -891,24 +908,25 @@ def _run_update_form(
     thread = threading.Thread(target=run)
     thread.start()
     assert ready.wait(5)
+    url = _opening_connect_url(captured.text())
     pages: list[str] = []
     permissions_html = ""
     first_html = ""
-    with httpx.Client(base_url=f"http://127.0.0.1:{port_box['port']}", timeout=5) as client:
-        page = client.get("/connect")
+    with httpx.Client(timeout=5) as client:
+        page = client.get(url)
         first_html = page.text
         pages.append(page.text)
         csrf = page.cookies["apikey_oauth_csrf"]
         if step_key is not None:
             payload = {"csrf_token": csrf, "step": "key"}
             payload.update({key: value for key, value in step_key.items() if value is not None})
-            probed = client.post("/connect", data=payload)
+            probed = client.post(url, data=payload)
             assert probed.status_code == 200, probed.text
             pages.append(probed.text)
             permissions_html = probed.text
         else:
             permissions_html = page.text
-        saved = client.post("/connect", data={"csrf_token": csrf, "step": "permissions", "tool": enabled})
+        saved = client.post(url, data={"csrf_token": csrf, "step": "permissions", "tool": enabled})
         assert saved.status_code == 200, saved.text
         pages.append(saved.text)
     thread.join(5)

@@ -4,13 +4,19 @@ All notable changes to `fastmcp-apikey-oauth` are listed here. The package versi
 
 ## Unreleased
 
-Hosted authorization servers now require a redirect allow-list, and the documented public configuration uses Option A with an external wrapping key.
+Hosted authorization servers now require a redirect allow-list, and the documented public configuration uses Option A with an external wrapping key. The stdio and proxy loopback `/connect` page now requires the launcher capability URL, and it rejects a non-loopback `Host`.
 
 ### Hosted redirect allow-list
 
 - A non-loopback `base_url` fails construction unless `allowed_redirects` is set, or the operator passes `allow_open_registration=True`.
 - Loopback issuers keep the previous rule: omitting `allowed_redirects` still allows loopback `http` or any `https` redirect. Loopback redirects stay allowed when the list is set.
 - The README and docs show the hosted configuration as Option A (`SqliteTokenStore`), `allowed_redirects`, and a wrapping key from the environment or KMS. Option B is documented as localhost-only.
+
+### Stdio and proxy `/connect`
+
+- The launcher opens `http://127.0.0.1:<port>/connect?txn=...`. `connect_api_key` and `update_api_key_and_permissions` return that same URL. The capability is not an API key.
+- `GET /connect` without that capability does not render the form and does not set the CSRF cookie. `POST /connect` also requires the capability.
+- Requests whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` are rejected. The proxy reuses this loopback form.
 
 ## v0.12.0 — 2026-12-22
 
