@@ -1,6 +1,6 @@
 # Architecture
 
-Status: initial specification (2026-12-18). The library is not implemented yet.
+Status: implemented library. The latest published release is `0.13.0`. Both adapters enable the OAuth `/revoke` endpoint.
 
 `fastmcp-apikey-oauth` embeds an OAuth 2.1 authorization server inside an HTTP Python MCP server. The browser step collects an upstream API key. The MCP client stores an OAuth token. Tool handlers resolve that token back to the key and call the upstream API with the key.
 

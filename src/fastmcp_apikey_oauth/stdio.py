@@ -59,7 +59,7 @@ from fastmcp_apikey_oauth.permissions import (
     tools_from_payload,
     tools_to_payload,
 )
-from fastmcp_apikey_oauth.redact import register_secret
+from fastmcp_apikey_oauth.redact import register_secret, scrub
 from fastmcp_apikey_oauth.stdio_rpc import (
     StdioProbeError,
     StdioProbeTimeout,
@@ -525,7 +525,10 @@ def begin_stdio_connect(
         protocol_version = "HTTP/1.1"
 
         def log_message(self, format: str, *args: object) -> None:
-            eprint(format % args, stderr)
+            method = self.command if isinstance(self.command, str) and self.command else "-"
+            raw_path = self.path if isinstance(self.path, str) else ""
+            path = urlsplit(raw_path).path or "/"
+            eprint(scrub(f"{method} {path}"), stderr)
 
         def do_GET(self) -> None:
             if not self._guard_host():

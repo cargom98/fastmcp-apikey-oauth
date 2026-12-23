@@ -26,6 +26,7 @@ from fastmcp_apikey_oauth.stdio_rpc import StdioProbeError, StdioProbeTimeout
 from fastmcp_apikey_oauth.urls import is_loopback_host
 
 _HEADER_NAME = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+_HEADER_VALUE_CONTROLS = re.compile(r"[\x00-\x1f\x7f]")
 _PROTOCOL_VERSION = "2025-06-18"
 _DEFAULT_TIMEOUT = 30.0
 _LIVE_TIMEOUT = 300.0
@@ -76,6 +77,20 @@ def validate_header_name(header: str) -> str:
     return cleaned
 
 
+def validate_header_value(value: str) -> str:
+    """Return ``value`` when it is safe to send as an HTTP header value.
+
+    CR, LF, and other control bytes are rejected so a prefix or key cannot
+    split the request. The value itself is not included in the error.
+    """
+
+    if not isinstance(value, str):
+        raise ProxyUrlError("header value must be a string")
+    if _HEADER_VALUE_CONTROLS.search(value):
+        raise ProxyUrlError("header value must not contain CR, LF, or other control bytes")
+    return value
+
+
 def resolve_header_prefix(header: str, prefix: str | None, *, raw_header: bool) -> str:
     """Return the prefix placed before the API key in the header value.
 
@@ -88,7 +103,7 @@ def resolve_header_prefix(header: str, prefix: str | None, *, raw_header: bool) 
     if raw_header:
         return ""
     if prefix is not None:
-        return prefix
+        return validate_header_value(prefix)
     if header.lower() == "authorization":
         return "Bearer"
     return ""
@@ -98,11 +113,15 @@ def format_header_value(api_key: str, prefix: str) -> str:
     """Build the header value. The key itself is not logged."""
 
     register_secret(api_key)
+    validate_header_value(api_key)
+    validate_header_value(prefix)
     if not prefix:
-        return api_key
-    if prefix.endswith(" "):
-        return f"{prefix}{api_key}"
-    return f"{prefix} {api_key}"
+        value = api_key
+    elif prefix.endswith(" "):
+        value = f"{prefix}{api_key}"
+    else:
+        value = f"{prefix} {api_key}"
+    return validate_header_value(value)
 
 
 def proxy_secret_name(header: str) -> str:
@@ -195,7 +214,7 @@ class StreamableHttpClient:
     ) -> None:
         self.url = validate_remote_mcp_url(url)
         self.header = validate_header_name(header)
-        self._header_value = header_value
+        self._header_value = validate_header_value(header_value)
         register_secret(header_value)
         self.timeout = timeout
         self.session_id: str | None = None

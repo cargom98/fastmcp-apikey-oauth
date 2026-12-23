@@ -6,14 +6,14 @@
 
 Report vulnerabilities through GitHub private vulnerability reporting on [cargom98/fastmcp-apikey-oauth](https://github.com/cargom98/fastmcp-apikey-oauth). Do not open a public issue for an unfixed vulnerability, and do not include a live API key in the report.
 
-Phase 1 has a runtime in the repository and no PyPI release. A report against the spec or that runtime is useful when a requirement would ship an unsafe default (for example logging the key, skipping PKCE, or storing the key in token claims).
+The package is published on [PyPI](https://pypi.org/project/fastmcp-apikey-oauth/). A report against a released version, the spec, or `main` is useful when a requirement would ship an unsafe default (for example logging the key, skipping PKCE, or storing the key in token claims).
 
 ## Scope
 
 In scope:
 
 - The browser form, CSRF, redirect validation, and token wrapping described in the specs.
-- Any implementation that lands from [docs/roadmap.md](docs/roadmap.md).
+- The stdio launcher, HTTP proxy, and OAuth adapters in the published package.
 - Documentation that tells operators to put an API key in `mcp.json` or to forward the MCP access token upstream.
 
 Out of scope:
@@ -24,4 +24,6 @@ Out of scope:
 
 ## Supported surface
 
-Until a PyPI release, the supported surface is the specification and the Phase 1 package on `main`, plus open pull requests that change them. There are no released versions to patch yet.
+The latest published release is `0.13.0`. Security fixes land on `main` and in a later release. Older published versions are not patched separately.
+
+Both adapters enable the OAuth `/revoke` endpoint. Authorization-server metadata advertises `revocation_endpoint`.
