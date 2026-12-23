@@ -7,7 +7,7 @@ from tests.conftest import BASE_URL, accept_key
 
 from fastmcp_apikey_oauth.config import parse_provider_args
 from fastmcp_apikey_oauth.core import OAuthCore, pkce_s256
-from fastmcp_apikey_oauth.urls import redirect_is_allowed
+from fastmcp_apikey_oauth.urls import is_loopback_host, issuer_is_loopback, redirect_is_allowed
 
 
 def test_allow_list_matches_hosts_and_exact_uris() -> None:
@@ -18,6 +18,23 @@ def test_allow_list_matches_hosts_and_exact_uris() -> None:
     assert not redirect_is_allowed("https://vscode.dev/other", allowed)
     assert redirect_is_allowed("http://127.0.0.1:9/callback", allowed)
     assert redirect_is_allowed("http://localhost:8787/callback", allowed)
+    assert redirect_is_allowed("http://[::1]:9/callback", allowed)
+
+
+def test_star_localhost_is_not_loopback_for_the_allow_list() -> None:
+    allowed = ("www.cursor.com",)
+    assert is_loopback_host("localhost")
+    assert is_loopback_host("127.0.0.1")
+    assert is_loopback_host("::1")
+    assert is_loopback_host("[::1]")
+    assert not is_loopback_host("anything.localhost")
+    assert not is_loopback_host("phish.localhost")
+    assert not issuer_is_loopback("https://app.localhost")
+    assert issuer_is_loopback("http://localhost:8000")
+    assert not redirect_is_allowed("https://anything.localhost/callback", allowed)
+    assert not redirect_is_allowed("https://phish.localhost/oauth/callback", allowed)
+    assert redirect_is_allowed("https://localhost/callback", allowed)
+    assert redirect_is_allowed("https://anything.localhost/callback")
 
 
 def test_without_an_allow_list_https_redirects_stay_open() -> None:
@@ -74,6 +91,19 @@ async def test_allow_list_rejects_authorization_outside_it(fernet_key: str) -> N
         scopes=["openid"],
     )
     assert "txn=" in loopback
+    with pytest.raises(Exception, match="redirect"):
+        await core.begin_authorization(
+            client_id="client",
+            client_name="Catalog",
+            redirect_uri="https://anything.localhost/callback",
+            registered_redirects=["https://anything.localhost/callback"],
+            redirect_uri_provided_explicitly=True,
+            state=None,
+            code_challenge=pkce_s256("verifier-value-which-is-long-enough"),
+            code_challenge_method="S256",
+            resource=BASE_URL + "/mcp",
+            scopes=["openid"],
+        )
 
 
 def test_empty_allow_list_is_refused(fernet_key: str) -> None:
@@ -115,9 +145,16 @@ async def test_registration_honors_the_allow_list(fernet_key: str) -> None:
         redirect_uris=[AnyUrl("http://127.0.0.1:9876/callback")],
     )
     await provider.register_client(loopback)
+    star_localhost = OAuthClientInformationFull(
+        client_id="star-localhost",
+        redirect_uris=[AnyUrl("https://anything.localhost/callback")],
+    )
+    with pytest.raises(RegistrationError):
+        await provider.register_client(star_localhost)
     assert await provider.get_client("cursor") is not None
     assert await provider.get_client("local") is not None
     assert await provider.get_client("denied") is None
+    assert await provider.get_client("star-localhost") is None
 
 
 async def test_open_registration_without_an_allow_list(fernet_key: str) -> None:

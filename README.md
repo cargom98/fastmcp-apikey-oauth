@@ -271,7 +271,7 @@ provider = ApiKeyOAuthProvider(
 )
 ```
 
-A non-loopback `base_url` requires `allowed_redirects`. Loopback redirects stay allowed, so desktop clients that register `http://127.0.0.1` or `http://localhost` keep working. Pass `allow_open_registration=True` only when that hosted server must keep the previous open HTTPS registration rule.
+A non-loopback `base_url` requires `allowed_redirects`. Loopback means `localhost`, `127.0.0.1`, or `::1`. Names such as `app.localhost` are not loopback. Loopback redirects stay allowed, so desktop clients that register `http://127.0.0.1` or `http://localhost` keep working. Pass `allow_open_registration=True` only when that hosted server must keep the previous open HTTPS registration rule.
 
 Option B (`token_store` omitted) is localhost-only. On a public host the access token is the Fernet-wrapped API key, so a leaked client token file is enough to recover the upstream key until expiry or wrapping-key rotation.
 
@@ -528,8 +528,8 @@ Shared shape for clients that use `mcpServers` and a `url` field:
 
 - PKCE `S256` verified in the token core, exact `redirect_uri` match, and `iss` on the authorization response.
 - The API key is submitted in a POST body on the server's own page, with a CSRF token. It is never logged, never put in a query string, and never placed in token `claims`.
-- The consent page shows the redirect host, warns when that host is loopback, and warns that the authorization code will be sent to a non-loopback host. Dynamic registration can otherwise be aimed at another local port or at an attacker's HTTPS callback.
-- A non-loopback `base_url` requires `allowed_redirects`, unless the operator sets `allow_open_registration=True`. Loopback issuers keep the local default: loopback `http` or any `https` redirect may register. Loopback redirects stay allowed when the list is set.
+- The consent page shows the redirect host, warns when that host is loopback (`localhost`, `127.0.0.1`, or `::1`), and warns that the authorization code will be sent to a non-loopback host, including `*.localhost`. Dynamic registration can otherwise be aimed at another local port or at an attacker's HTTPS callback.
+- A non-loopback `base_url` requires `allowed_redirects`, unless the operator sets `allow_open_registration=True`. Loopback issuers keep the local default: loopback `http` or any `https` redirect may register. Loopback redirects stay allowed when the list is set. `*.localhost` is not loopback for the issuer check, the allow-list, or the consent warning.
 - HTTPS is required for every non-loopback deployment.
 - Two storage modes: opaque tokens with an encrypted server-side store (Option A, per-session revocation), or a stateless Fernet token that wraps the key (Option B). Whoever holds the Fernet wrapping key can unwrap every token it sealed. Option B is localhost-only. Local HTTP servers keep that wrapping key in the OS keyring by default. Hosted servers use Option A and pass `fernet_keys` from the environment or from KMS.
 - The default token store is in-memory. Hosted servers pass `SqliteTokenStore(path, fernet_keys=...)`. Rows are Fernet ciphertext, the wrapping key is not stored beside the database, and the file is mode `0600`.

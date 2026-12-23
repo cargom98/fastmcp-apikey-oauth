@@ -352,6 +352,18 @@ async def test_non_loopback_redirect_is_allowed_only_for_https(core: OAuthCore) 
     assert "authorization code will be sent to www.cursor.com" in rendered.html
 
 
+async def test_star_localhost_redirect_shows_the_remote_host_warning(core: OAuthCore) -> None:
+    url = await _begin(
+        core,
+        redirect_uri="https://anything.localhost/callback",
+        registered_redirects=["https://anything.localhost/callback"],
+    )
+    rendered = await core.render_connect(_txn(url))
+    assert "Redirect host: anything.localhost" in rendered.html
+    assert LOOPBACK_WARNING not in rendered.html
+    assert "authorization code will be sent to anything.localhost" in rendered.html
+
+
 async def test_client_name_is_escaped(core: OAuthCore) -> None:
     url = await _begin(core, client_name="<script>alert(1)</script>")
     rendered = await core.render_connect(_txn(url))
