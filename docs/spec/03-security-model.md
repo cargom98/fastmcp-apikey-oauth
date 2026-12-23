@@ -32,7 +32,7 @@ It is not a scoped OAuth grant to the upstream API. A typical API key can do eve
 
 ### PKCE `S256`
 
-Clients must use PKCE and must use `S256` when they can. If metadata lacks `code_challenge_methods_supported`, clients must stop. This server advertises only `S256` and rejects every other method. The official SDK compares `base64url(sha256(code_verifier))` to the stored challenge. The library still persists the challenge on the code so a store bug cannot drop it.
+Clients must use PKCE and must use `S256` when they can. If metadata lacks `code_challenge_methods_supported`, clients must stop. This server advertises only `S256` and rejects every other method. The official SDK compares `base64url(sha256(code_verifier))` to the stored challenge. The library persists the challenge on the code and `exchange_code` verifies the verifier itself. A missing, empty, or mismatched verifier is `invalid_grant`. The SDK adapters recover the verifier from the token request because `mcp` 2.x, `mcp` 1.x, and FastMCP 4.x do not pass it into `exchange_authorization_code`.
 
 ### Exact `redirect_uri` matching
 

@@ -70,7 +70,7 @@ From `mcp` 2.3.0 `src/mcp/server/auth/routes.py`, as reviewed for this spec:
 
 Metadata from that SDK advertises `code_challenge_methods_supported: ["S256"]` and `grant_types_supported: ["authorization_code", "refresh_token"]`. `mcp` 2.3.0's builder lists `client_secret_post` and `client_secret_basic` and omits `none`, even though public clients with `token_endpoint_auth_method=none` authenticate. This library's discovery rewrite adds `none`. It does not advertise CIMD.
 
-The SDK enforces `code_challenge_method` of `S256` and compares `base64url(sha256(code_verifier))` with the stored challenge. `validate_redirect_uri` requires the redirect URI to be one of the client's registered `redirect_uris`. The issuer URL must be HTTPS, except for `localhost`, `127.0.0.1`, or `[::1]`.
+The SDK enforces `code_challenge_method` of `S256` and compares `base64url(sha256(code_verifier))` with the stored challenge. The library also requires that verifier in `exchange_code` and rejects a missing or mismatched value with `invalid_grant`. `validate_redirect_uri` requires the redirect URI to be one of the client's registered `redirect_uris`. The issuer URL must be HTTPS, except for `localhost`, `127.0.0.1`, or `[::1]`.
 
 `@mcp.custom_route` adds Starlette routes that **do not require authorization**. The key form is mounted there. The reference layout is `examples/servers/simple-auth/` in the python-sdk repo: `authorize()` stores the pending request and returns a URL on the same server, and a `custom_route` renders the login page. That example stores tokens in an in-memory dict, issues no refresh token, and has no CSRF token on the form. This library does not copy those three choices.
 
