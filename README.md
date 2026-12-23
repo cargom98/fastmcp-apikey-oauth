@@ -141,10 +141,10 @@ The bearer token and the API key are different credentials. The server must not 
 
 | Mode | How it works | Revocation |
 | --- | --- | --- |
-| Option B | Stateless Fernet token wraps the API key. The client stores that token. The server holds the wrapping key. | Downstream per-key revocation: rotate or retire the wrapping key that sealed those tokens. Remote deployments should keep that wrapping key in KMS. |
+| Option B | Stateless Fernet token wraps the API key. The client stores that token. The server holds the wrapping key. | Downstream per-key revocation: rotate or retire the wrapping key that sealed those tokens. |
 | Option A | Opaque tokens. The API key stays in an encrypted server-side store. Pass `token_store=SqliteTokenStore(...)` to keep grants, refresh tokens, revocations, and registered clients across a restart. `MemoryStore` is the in-process Option A store. | Per-session revocation: delete the grant, or `/revoke` once that endpoint is enabled. |
 
-Option B fits a single-user localhost process. Option A fits hosted or multi-user servers. Details: [Token storage](docs/spec/02-token-storage.md).
+Option B is for a single-user localhost process. Option A is the hosted configuration. Details: [Token storage](docs/spec/02-token-storage.md).
 
 ### The in-process library, and the local proxy for someone else's HTTP server
 
@@ -253,19 +253,29 @@ uvicorn.run(app, host="127.0.0.1", port=8000)
 
 `AuthSettings` preserves a path-less URL with no added trailing slash (`url_preserve_empty_path` in `mcp` 2.3.0 `settings.py`). Pass the same issuer string everywhere. A one-character mismatch aborts discovery in clients that compare issuers exactly.
 
-Optional explicit wrapping keys, for rotation or a host without a keyring:
+A hosted server uses Option A, a redirect allow-list, and a wrapping key loaded from the environment or from KMS. The wrapping key is not written to disk. `SqliteTokenStore` keeps only Fernet ciphertext.
 
 ```python
 import os
 
+from fastmcp_apikey_oauth import SqliteTokenStore
+
+fernet_key = os.environ["FERNET_KEY"]
+
 provider = ApiKeyOAuthProvider(
     base_url="https://mcp.example.com",
     validate_key=validate_key,
-    fernet_keys=[os.environ["FERNET_KEY"]],
+    token_store=SqliteTokenStore("/var/lib/catalog/tokens.sqlite", fernet_keys=[fernet_key]),
+    fernet_keys=[fernet_key],
+    allowed_redirects=["www.cursor.com", "https://vscode.dev/redirect"],
 )
 ```
 
-`fernet_keys` is ordered like `MultiFernet`: the first key encrypts, every key decrypts. Remote deployments should keep that wrapping key in the environment or in KMS. The OS keyring default is scoped by `base_url` (or by optional `keyring_id`) under username `fernet:{base_url}`, separate from stdio entries named `{service}:{env_var}`.
+A non-loopback `base_url` requires `allowed_redirects`. Loopback redirects stay allowed, so desktop clients that register `http://127.0.0.1` or `http://localhost` keep working. Pass `allow_open_registration=True` only when that hosted server must keep the previous open HTTPS registration rule.
+
+Option B (`token_store` omitted) is localhost-only. On a public host the access token is the Fernet-wrapped API key, so a leaked client token file is enough to recover the upstream key until expiry or wrapping-key rotation.
+
+`fernet_keys` is ordered like `MultiFernet`: the first key encrypts, every key decrypts. The OS keyring default is scoped by `base_url` (or by optional `keyring_id`) under username `fernet:{base_url}`, separate from stdio entries named `{service}:{env_var}`.
 
 #### Official `mcp` SDK 1.x (`FastMCP`)
 
@@ -519,10 +529,10 @@ Shared shape for clients that use `mcpServers` and a `url` field:
 - PKCE `S256` verified in the token core, exact `redirect_uri` match, and `iss` on the authorization response.
 - The API key is submitted in a POST body on the server's own page, with a CSRF token. It is never logged, never put in a query string, and never placed in token `claims`.
 - The consent page shows the redirect host, warns when that host is loopback, and warns that the authorization code will be sent to a non-loopback host. Dynamic registration can otherwise be aimed at another local port or at an attacker's HTTPS callback.
-- `allowed_redirects` optionally limits non-loopback redirect hosts or exact URIs at registration and authorization. Omit it to keep the local default. Hosted servers should set it. Loopback redirects stay allowed.
+- A non-loopback `base_url` requires `allowed_redirects`, unless the operator sets `allow_open_registration=True`. Loopback issuers keep the local default: loopback `http` or any `https` redirect may register. Loopback redirects stay allowed when the list is set.
 - HTTPS is required for every non-loopback deployment.
-- Two storage modes: opaque tokens with an encrypted server-side store (Option A, per-session revocation), or a stateless Fernet token that wraps the key (Option B). Whoever holds the Fernet wrapping key can unwrap every token it sealed. Local HTTP servers keep that wrapping key in the OS keyring by default. Remote Option B deployments should pass `fernet_keys` and keep the wrapping key in KMS.
-- The default token store is in-memory. Hosted servers can pass `SqliteTokenStore(path, fernet_keys=...)`. Rows are Fernet ciphertext, the wrapping key is not stored beside the database, and the file is mode `0600`.
+- Two storage modes: opaque tokens with an encrypted server-side store (Option A, per-session revocation), or a stateless Fernet token that wraps the key (Option B). Whoever holds the Fernet wrapping key can unwrap every token it sealed. Option B is localhost-only. Local HTTP servers keep that wrapping key in the OS keyring by default. Hosted servers use Option A and pass `fernet_keys` from the environment or from KMS.
+- The default token store is in-memory. Hosted servers pass `SqliteTokenStore(path, fernet_keys=...)`. Rows are Fernet ciphertext, the wrapping key is not stored beside the database, and the file is mode `0600`.
 - `/connect` and `/manage` keep a tight Content-Security-Policy, including a script nonce. The pages load no external fonts, scripts, or images. Secret fields are never prefilled.
 - The `stdio` launcher stores the key in the OS keyring and injects it only into the child environment. The `proxy` launcher stores the key in the OS keyring and sends it only as the configured header to the remote MCP URL. Wrapper and proxy output stay on stderr. HTTP wrapping keys use a separate `fernet:` keyring username, and proxy keys use `header:`, so they do not collide with stdio API-key entries.
 - Non-loopback proxy URLs must use HTTPS. Loopback HTTP is allowed for local testing.

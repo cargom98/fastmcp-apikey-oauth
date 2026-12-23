@@ -19,7 +19,7 @@ Precedent, not code to copy blindly:
 - Cloudflare `workers-oauth-provider` stores tokens and codes as hashes. `props` are encrypted with AES-GCM using key material wrapped by the token secret, so KV alone cannot decrypt them. Grants stay listable and revocable by user id. Source: <https://github.com/cloudflare/workers-oauth-provider/blob/main/docs/authorization-server.md>.
 - MCP-Key2OAuth wraps the API key into the OAuth token (Option B) for an upstream MCP server that already takes a bearer key. Source: <https://github.com/t0saki/MCP-Key2OAuth>.
 
-Phase 1 ships Option B plus the `TokenStore` interface, with a memory backend for codes and transactions. Phase 2 ships SQLite and Redis backends that satisfy Option A. Hosted deployments should not ship on Option B.
+Phase 1 ships Option B plus the `TokenStore` interface, with a memory backend for codes and transactions. Phase 2 ships SQLite and Redis backends that satisfy Option A. Option B is localhost-only. Hosted deployments use Option A.
 
 The Option B wrapping key is a Fernet key. When `fernet_keys` is omitted, the provider stores that key in the OS keyring under service `fastmcp-apikey-oauth` and username `fernet:{base_url}` (or `fernet:{keyring_id}`). A missing keyring backend fails closed. Operators may still pass `fernet_keys` for rotation, headless hosts, or KMS. The wrapping key is not written to a plaintext file and is not logged.
 

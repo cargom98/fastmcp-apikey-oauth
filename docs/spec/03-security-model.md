@@ -23,7 +23,7 @@ It is not a scoped OAuth grant to the upstream API. A typical API key can do eve
 | --- | --- |
 | The developer running the IDE | Completes the browser form. Can read their own config files. |
 | Another local process or user | Can open loopback ports, can try to register an OAuth client, might read world-readable files. |
-| A malicious MCP client using DCR | Can register a redirect URI the server accepts (loopback HTTP or any HTTPS URL). |
+| A malicious MCP client using DCR | Can register a redirect URI the server accepts. Loopback issuers accept loopback HTTP or any HTTPS URL. A non-loopback issuer accepts loopback HTTP or an HTTPS URL on `allowed_redirects`, unless open registration was opted in. |
 | A network attacker | Can see a non-TLS deployment. Cannot see a loopback connection from outside the machine. |
 | The server operator | Holds the wrapping key and, on Option A, the store. Can recover API keys. Say so in the deployment docs. MCP-Key2OAuth documents the same property for its worker operator. |
 | Log and APM pipelines | Receive whatever the process logs. |
@@ -36,7 +36,7 @@ Clients must use PKCE and must use `S256` when they can. If metadata lacks `code
 
 ### Exact `redirect_uri` matching
 
-The authorization server must validate redirect URIs exactly, against the set registered for that client. The SDK's `validate_redirect_uri` does this. The library additionally rejects registration of a redirect that is not loopback (`localhost`, `127.0.0.1`, `[::1]`) with scheme `http`, or an `https` URL. An optional `allowed_redirects` list of hostnames or exact URIs is enforced at registration and at authorization. When it is omitted, the previous open HTTPS rule stays in place so local setups do not change. Loopback redirects remain allowed when the list is set. Hosted deployments should set the list.
+The authorization server must validate redirect URIs exactly, against the set registered for that client. The SDK's `validate_redirect_uri` does this. The library additionally rejects registration of a redirect that is not loopback (`localhost`, `127.0.0.1`, `[::1]`) with scheme `http`, or an `https` URL. An `allowed_redirects` list of hostnames or exact URIs is enforced at registration and at authorization. A non-loopback issuer must set that list, unless the operator passes `allow_open_registration=True`. Loopback issuers keep the open HTTPS rule when the list is omitted, so local setups do not change. Loopback redirects remain allowed when the list is set.
 
 `localhost` and `127.0.0.1` are different strings. Both are legal. A client that registers one and later sends the other fails the match. Kiro documents that they are not interchangeable. Claude Code v2.1.229 sent `http://127.0.0.1:PORT/callback` and v2.1.231 restored `http://localhost:PORT/callback`; servers that exact-match must accept the form the client actually registers.
 
@@ -92,7 +92,7 @@ Authorization codes are single-use. A replay returns `invalid_grant`.
 | Malicious DCR client on loopback | Exact redirect match, redirect host shown, loopback warning, user must submit the key. | A user who ignores the warning and submits the key authorizes that redirect. |
 | CSRF that submits a key into the attacker's pending transaction | CSRF cookie and form token. `txn` alone is not sufficient. | A bug that skips the check. Tests cover a cross-origin POST. |
 | Stolen client token file | Option A: revoke the grant. Option B: the file is enough to use the key until expiry, because the server decrypts it. | Client storage is often undocumented. Kiro's only encryption statement covers the OAuth client secret and says that file is not encrypted. Treat every client token file as a secret protected by filesystem permissions unless that client's docs say more. |
-| Stolen wrapping key | Option B reveals every wrapped key. Option A reveals the store only if the data key is the same key and the store is not envelope-encrypted under KMS. | Operator compromise is out of scope for the protocol. Prefer Option A and KMS for hosted servers. |
+| Stolen wrapping key | Option B reveals every wrapped key. Option A reveals the store only if the data key is the same key and the store is not envelope-encrypted under KMS. | Operator compromise is out of scope for the protocol. Hosted servers use Option A and keep the wrapping key in the environment or in KMS. Option B is localhost-only. |
 | Server logs and crash dumps | Redaction requirements above. | A dependency that logs request bodies can bypass the app logger. Phase 1 tests grep the library's own log records. |
 | Open redirect | Redirect target comes from the registered URI, not from a free query parameter on `/connect`. | A registration bug that stores an unvalidated URI. |
 | Phishing page that imitates `/connect` | The form is on the server's origin. Document the URL the user should see. | Users can still be sent to a different host. The IDE should open the authorization URL itself. |

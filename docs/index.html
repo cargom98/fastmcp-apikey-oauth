@@ -198,7 +198,7 @@
           </tr>
           <tr>
             <td>Where the key lives</td>
-            <td>Option B Fernet wrapping, or Option A encrypted server store. The wrapping key defaults to the OS keyring.</td>
+            <td>Localhost: Option B Fernet wrapping, wrapping key in the OS keyring. Hosted: Option A encrypted server store, wrapping key from the environment or KMS.</td>
             <td>OS keyring, encrypted by the operating system.</td>
           </tr>
         </tbody>
@@ -222,8 +222,8 @@
           <text x="290" y="298" text-anchor="middle" font-size="14" font-family="Segoe UI, sans-serif" fill="#5c564c">Authorization code + PKCE S256</text>
           <rect x="80" y="338" width="420" height="108" rx="10" fill="#ffffff" stroke="#0f5f8a"/>
           <text x="290" y="370" text-anchor="middle" font-size="16" font-family="Segoe UI, sans-serif" fill="#1c1915">API key stays in the server token layer</text>
-          <text x="290" y="396" text-anchor="middle" font-size="14" font-family="Segoe UI, sans-serif" fill="#5c564c">Option B: Fernet wrapping, KMS on remote hosts</text>
-          <text x="290" y="420" text-anchor="middle" font-size="14" font-family="Segoe UI, sans-serif" fill="#5c564c">Option A: encrypted store, per-session revoke</text>
+          <text x="290" y="396" text-anchor="middle" font-size="14" font-family="Segoe UI, sans-serif" fill="#5c564c">Option B: localhost Fernet wrapping</text>
+          <text x="290" y="420" text-anchor="middle" font-size="14" font-family="Segoe UI, sans-serif" fill="#5c564c">Option A: hosted encrypted store</text>
 
           <rect x="580" y="78" width="500" height="400" rx="16" fill="#fff1e8" stroke="#9a3412" stroke-width="2"/>
           <text x="830" y="118" text-anchor="middle" font-size="20" font-family="Segoe UI, sans-serif" fill="#9a3412">Universal stdio wrapper</text>
@@ -273,7 +273,7 @@ pip install "fastmcp-apikey-oauth[mcp]"</pre></div>
       <div class="code"><button class="copy" type="button">Copy</button><pre>uv add --upgrade fastmcp-apikey-oauth
 pip install --upgrade "fastmcp-apikey-oauth[fastmcp]"
 pip install --upgrade "fastmcp-apikey-oauth[mcp]"</pre></div>
-      <p>Local HTTP servers omit <code>fernet_keys</code>. The provider loads a Fernet wrapping key from the OS keyring, or creates one there on first run. That key is not an API key and does not go in <code>mcp.json</code>. Pass <code>fernet_keys</code> on remote or headless hosts, for KMS, or for key rotation.</p>
+      <p>Local HTTP servers omit <code>fernet_keys</code>. The provider loads a Fernet wrapping key from the OS keyring, or creates one there on first run. That key is not an API key and does not go in <code>mcp.json</code>. Hosted servers use Option A, <code>allowed_redirects</code>, and a wrapping key from the environment or from KMS. Option B is localhost-only.</p>
 
       <h3>Check the installed version</h3>
       <div class="code"><button class="copy" type="button">Copy</button><pre>uvx fastmcp-apikey-oauth@latest --version
@@ -372,6 +372,21 @@ provider = ApiKeyOAuthProvider(
 )
 mcp = MCPServer("catalog", auth_server_provider=provider, auth=provider.auth_settings())
 mount_key_form(mcp, provider)</pre></div>
+
+      <h3>Hosted server</h3>
+      <p>A public <code>https://mcp.example.com</code> issuer uses Option A, a redirect allow-list, and a wrapping key from the environment or from KMS. The wrapping key is not written to disk. Loopback redirects stay allowed.</p>
+      <div class="code"><button class="copy" type="button">Copy</button><pre>import os
+from fastmcp_apikey_oauth import SqliteTokenStore
+from fastmcp_apikey_oauth.mcp import ApiKeyOAuthProvider
+
+fernet_key = os.environ["FERNET_KEY"]
+provider = ApiKeyOAuthProvider(
+    base_url="https://mcp.example.com",
+    validate_key=validate_key,
+    token_store=SqliteTokenStore("/var/lib/catalog/tokens.sqlite", fernet_keys=[fernet_key]),
+    fernet_keys=[fernet_key],
+    allowed_redirects=["www.cursor.com", "https://vscode.dev/redirect"],
+)</pre></div>
 
       <h3>HTTP mcp.json</h3>
       <div class="code"><button class="copy" type="button">Copy</button><pre>{
@@ -543,12 +558,12 @@ attach_tool_permissions(mcp, provider)</pre></div>
         <tbody>
           <tr>
             <td>Option B</td>
-            <td>Stateless Fernet token wraps the API key. Local servers keep the wrapping key in the OS keyring. Remote deployments should pass <code>fernet_keys</code> and keep that key in KMS.</td>
+            <td>Stateless Fernet token wraps the API key. Localhost only. Local servers keep the wrapping key in the OS keyring.</td>
             <td>Downstream per-key revocation: rotate or retire the wrapping key that sealed those tokens.</td>
           </tr>
           <tr>
             <td>Option A</td>
-            <td>Opaque tokens. The API key stays in an encrypted server-side store.</td>
+            <td>Opaque tokens. The API key stays in an encrypted server-side store. Hosted servers use this mode, with <code>allowed_redirects</code> and a wrapping key from the environment or KMS.</td>
             <td>Per-session revocation: delete the grant, or <code>/revoke</code> once that endpoint is enabled.</td>
           </tr>
           <tr>
@@ -563,7 +578,7 @@ attach_tool_permissions(mcp, provider)</pre></div>
           </tr>
         </tbody>
       </table>
-      <p class="note">PKCE S256 verified when the code is exchanged, exact redirect URI match, optional redirect allow-list, CSRF on <code>/connect</code>, and no API key in logs, query strings, or token claims. This removes the key from MCP config. It does not create a scoped upstream OAuth grant.</p>
+      <p class="note">PKCE S256 verified when the code is exchanged, exact redirect URI match, a required redirect allow-list on non-loopback issuers, CSRF on <code>/connect</code>, and no API key in logs, query strings, or token claims. This removes the key from MCP config. It does not create a scoped upstream OAuth grant.</p>
     </section>
 
     <section id="cli">

@@ -40,8 +40,47 @@ def test_https_off_loopback_is_allowed() -> None:
         base_url="https://mcp.example.com",
         validate_key=accept_key(),
         fernet_keys=["key"],
+        allowed_redirects=["www.cursor.com"],
     )
     assert config.base_url == "https://mcp.example.com"
+    assert config.allowed_redirects == ("www.cursor.com",)
+
+
+def test_non_loopback_without_allow_list_is_refused() -> None:
+    with pytest.raises(ValueError, match="allowed_redirects"):
+        parse_provider_args(
+            base_url="https://mcp.example.com",
+            validate_key=accept_key(),
+            fernet_keys=["key"],
+        )
+
+
+def test_non_loopback_open_registration_requires_explicit_opt_in() -> None:
+    config = parse_provider_args(
+        base_url="https://mcp.example.com",
+        validate_key=accept_key(),
+        fernet_keys=["key"],
+        allow_open_registration=True,
+    )
+    assert config.allowed_redirects is None
+    assert config.allow_open_registration is True
+
+
+def test_loopback_issuer_keeps_open_registration() -> None:
+    config = parse_provider_args(
+        base_url="http://127.0.0.1:8000",
+        validate_key=accept_key(),
+        fernet_keys=["key"],
+    )
+    assert config.allowed_redirects is None
+    assert config.allow_open_registration is False
+
+    localhost = parse_provider_args(
+        base_url="http://localhost:8000",
+        validate_key=accept_key(),
+        fernet_keys=["key"],
+    )
+    assert localhost.allowed_redirects is None
 
 
 def test_empty_fernet_keys_are_refused() -> None:

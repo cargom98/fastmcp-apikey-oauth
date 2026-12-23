@@ -135,6 +135,13 @@ def is_loopback_host(host: str) -> bool:
     return normalized in _LOOPBACK_HOSTS or normalized.endswith(".localhost")
 
 
+def issuer_is_loopback(base_url: str) -> bool:
+    """True when the authorization-server issuer host is loopback."""
+
+    host = urlparse(base_url).hostname
+    return host is not None and is_loopback_host(host)
+
+
 def resources_match(left: str | None, right: str | None) -> bool:
     """Audience check. One trailing slash does not make two resources different."""
 
