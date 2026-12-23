@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from io import StringIO
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -139,5 +140,34 @@ def test_update_mode_url_keeps_capability(memory_keyring: MemoryKeyring) -> None
             bare = client.get(session.url.split("?", 1)[0])
             assert bare.status_code == 400
             assert "apikey_oauth_csrf" not in bare.cookies
+    finally:
+        session.close()
+
+
+def test_query_string_api_key_is_absent_from_launcher_stderr(memory_keyring: MemoryKeyring) -> None:
+    _ = memory_keyring
+    stderr = StringIO()
+    session = begin_stdio_connect(
+        service_name=SERVICE,
+        env_var=ENV_VAR,
+        command=_fake_mcp_command(),
+        open_browser=False,
+        stderr=stderr,
+    )
+    try:
+        parsed = urlsplit(session.url)
+        txn = parse_qs(parsed.query)["txn"][0]
+        base = f"{parsed.scheme}://{parsed.netloc}"
+        leaked = f"{base}/connect?txn={txn}&api_key={API_KEY}"
+        with httpx.Client(timeout=5) as client:
+            rejected = client.get(leaked)
+            assert rejected.status_code == 400
+            posted = client.post(leaked, data={"csrf_token": "x", "api_key": API_KEY, "step": "key"})
+            assert posted.status_code == 400
+        logged = stderr.getvalue()
+        assert API_KEY not in logged
+        assert "api_key=" not in logged
+        assert "GET /connect" in logged
+        assert "POST /connect" in logged
     finally:
         session.close()

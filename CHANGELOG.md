@@ -24,6 +24,25 @@ Dynamic Client Registration is capped and expired, rate limits can follow a trus
 - SQLite primary keys for `/connect` and `/manage` transactions are SHA-256 hashes of the capability ids, matching authorization codes. The raw capability is not the row id.
 - The database directory is created mode `0700`. The database is opened under a restrictive umask, WAL and SHM files are chmod `0600` on every write, and expired rows are deleted on a timer without waiting for a read.
 
+GitHub Actions are pinned to commit SHAs, the stdio launcher no longer writes query strings to stderr, proxy header values reject control bytes, and the security and release docs match the published `0.13.0` package.
+
+### Workflows
+
+- CI and publish actions are pinned to the commit SHA of the previously referenced version tag. Each pin keeps a comment with that version.
+- A manual `workflow_dispatch` run no longer publishes to PyPI. The `pypi` environment currently has no required reviewers, so an unapproved dispatch must not upload. PyPI publishes run only from a published GitHub Release, through the `pypi` environment. Manual runs can still publish to TestPyPI.
+
+### Launcher logs
+
+- The stdio and proxy `/connect` handler logs the request method and path only. A query-string `api_key` is not written to stderr. The log line is passed through `scrub()`.
+
+### Proxy headers
+
+- Header prefixes and values that contain CR, LF, or other control bytes are rejected before the proxy sends the request.
+
+### Docs
+
+- `SECURITY.md`, `docs/releasing.md`, and `docs/architecture.md` describe the published package and the enabled `/revoke` endpoint.
+
 ## v0.13.0 — 2026-12-23
 
 **Breaking change:** a non-loopback `base_url` now fails construction unless `allowed_redirects` is set or `allow_open_registration=True` is passed. The stdio and proxy `/connect` page now requires the capability URL.

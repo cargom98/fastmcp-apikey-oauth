@@ -17,10 +17,12 @@ from tests.test_stdio_cli import MemoryKeyring
 from fastmcp_apikey_oauth.cli import main
 from fastmcp_apikey_oauth.http_mcp import (
     ProxyUrlError,
+    StreamableHttpClient,
     format_header_value,
     probe_http_tools,
     resolve_header_prefix,
     validate_header_name,
+    validate_header_value,
     validate_remote_mcp_url,
 )
 from fastmcp_apikey_oauth.keychain import KEYRING_SERVICE, proxy_credential_username
@@ -72,6 +74,25 @@ def test_header_prefix_defaults() -> None:
         resolve_header_prefix("Authorization", "Bearer", raw_header=True)
     with pytest.raises(ProxyUrlError):
         validate_header_name("bad header")
+
+
+def test_header_values_reject_control_bytes() -> None:
+    assert validate_header_value(f"Bearer {API_KEY}") == f"Bearer {API_KEY}"
+    for bad in ("Bearer\r\nX-Injected: 1", "Token\n", "pre\x00fix", "tab\x7f"):
+        with pytest.raises(ProxyUrlError, match="control bytes"):
+            validate_header_value(bad)
+        with pytest.raises(ProxyUrlError, match="control bytes"):
+            resolve_header_prefix("Authorization", bad, raw_header=False)
+        with pytest.raises(ProxyUrlError, match="control bytes"):
+            format_header_value(API_KEY, bad)
+    with pytest.raises(ProxyUrlError, match="control bytes"):
+        format_header_value(f"{API_KEY}\r\nX-Injected: 1", "Bearer")
+    with pytest.raises(ProxyUrlError, match="control bytes"):
+        StreamableHttpClient(
+            "https://mcp.example.com/mcp",
+            header="Authorization",
+            header_value=f"Bearer {API_KEY}\n",
+        )
 
 
 def test_url_slug_is_deterministic() -> None:
