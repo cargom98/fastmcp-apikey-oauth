@@ -77,6 +77,8 @@ class ApiKeyOAuthProvider:
         rate_limit: RateLimit | None = None,
         allowed_redirects: Sequence[str] | None = None,
         allow_open_registration: bool = False,
+        trusted_proxies: Sequence[str] | None = None,
+        registration_limit: RegistrationLimit | None = None,
     ) -> None: ...
 ```
 
@@ -96,7 +98,7 @@ ValidateKey = Callable[[str], Awaitable[None] | None]
 
 Called once per successful form POST, before a code is issued. Return `None` to accept. Raise `InvalidApiKey` (or `ValueError`) to reject. A sync function is awaited via `asyncio.to_thread`. Timeouts and transport errors are failures. The function must not log its argument.
 
-The library rate-limits calls so the form is not an oracle for testing stolen keys. Default: 5 failures per client IP per 10 minutes, then HTTP 429 with `Retry-After`. The counter is in-memory in Phase 1 (single process).
+The library rate-limits calls so the form is not an oracle for testing stolen keys. Default: 5 failures per client IP per 10 minutes, then HTTP 429 with `Retry-After`. `/register` defaults to 30 requests per IP per 10 minutes, and `/authorize` defaults to 60. The client IP is `request.client.host`. `X-Forwarded-For` is ignored unless `trusted_proxies` lists the immediate peer; the default is no trusted proxies. With `MemoryStore` the counter is in process. With `SqliteTokenStore` the counter is stored in that database so workers on one host share it.
 
 ### Token store and Fernet keys
 
@@ -113,6 +115,12 @@ The library rate-limits calls so the form is not an oracle for testing stolen ke
 ### `resource_url`
 
 Audience bound into every code and token. Default: `base_url + "/mcp"`. Must equal the URL configured in the client. The official SDK resource check compares `AccessToken.resource` to `resource_server_url`.
+
+### `trusted_proxies` and `registration_limit`
+
+`trusted_proxies` defaults to unset. Forwarded client addresses are not trusted. Pass the reverse-proxy addresses or CIDR networks only when that proxy is the immediate peer.
+
+`registration_limit` defaults to `RegistrationLimit(max_clients=256, unused_ttl=timedelta(days=30))`.
 
 ### Form customization
 
@@ -142,6 +150,7 @@ These defaults exist so a URL-only config works for the clients in [Client compa
 | `refresh_reuse_grace` | 30 seconds | Claude Desktop's managed-MCP docs tell authorization servers that rotate refresh tokens to keep accepting the previous token for at least 30 seconds. |
 | `access_token_ttl` | 1 hour | Short-lived, matching the official simple-auth example's 3600 seconds. |
 | Redirect policy | Exact match against the registered list. Loopback HTTP or HTTPS only. `allowed_redirects` of hostnames or exact URIs. | MCP rule. Cursor's documented web callback `https://www.cursor.com/agents/mcp/oauth/callback` is an HTTPS redirect a DCR client may register. The form shows that host. A non-loopback `base_url` requires `allowed_redirects`, unless `allow_open_registration=True`. Loopback issuers keep the local default: when `allowed_redirects` is omitted, any structurally valid redirect may register. Loopback redirects stay allowed even when the list is set. Loopback is exactly `localhost`, `127.0.0.1`, or `[::1]`. `*.localhost` is not loopback. |
+| Dynamic Client Registration | Cap 256 stored clients. Unused registrations expire after 30 days. `/register` is rate-limited per IP. | Stops unbounded growth of attacker-controlled redirect metadata. Local loopback use that registers a handful of desktop clients stays under the defaults. |
 
 `client_registration_options()` on the official-SDK adapter returns `ClientRegistrationOptions(enabled=True, valid_scopes=sorted(accepted_scopes))`. Setting `valid_scopes` is required once the operator enables that field: the SDK rejects registration of a scope outside the list. The default list is the four scopes above, plus any extra scopes the operator passed.
 

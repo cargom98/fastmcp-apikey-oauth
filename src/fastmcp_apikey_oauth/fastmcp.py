@@ -37,6 +37,7 @@ from fastmcp_apikey_oauth.bindings import revoke_token as bind_revoke
 from fastmcp_apikey_oauth.config import (
     FormOptions,
     RateLimit,
+    RegistrationLimit,
     ValidateKey,
     parse_provider_args,
 )
@@ -45,7 +46,7 @@ from fastmcp_apikey_oauth.discovery import registration_options, revocation_opti
 from fastmcp_apikey_oauth.enforce import add_manage_auth_tool as _add_manage_auth_tool
 from fastmcp_apikey_oauth.enforce import attach_tool_permissions as _attach_tool_permissions
 from fastmcp_apikey_oauth.errors import ApiKeyOAuthError
-from fastmcp_apikey_oauth.http import connect_handlers, manage_handlers
+from fastmcp_apikey_oauth.http import connect_handlers, manage_handlers, wrap_oauth_rate_limits
 
 
 def attach_tool_permissions(
@@ -91,6 +92,8 @@ class ApiKeyOAuthProvider(OAuthProvider):
         rate_limit: RateLimit | None = None,
         allowed_redirects: Sequence[str] | None = None,
         allow_open_registration: bool = False,
+        trusted_proxies: Sequence[str] | None = None,
+        registration_limit: RegistrationLimit | None = None,
         list_tools: Any = None,
         mcp: Any = None,
         server: Any = None,
@@ -112,6 +115,8 @@ class ApiKeyOAuthProvider(OAuthProvider):
             rate_limit=rate_limit,
             allowed_redirects=allowed_redirects,
             allow_open_registration=allow_open_registration,
+            trusted_proxies=trusted_proxies,
+            registration_limit=registration_limit,
         )
         self.config = config
         self._state = SdkState(OAuthCore(config, list_tools=list_tools))
@@ -154,7 +159,7 @@ class ApiKeyOAuthProvider(OAuthProvider):
         routes.append(Route("/connect", endpoint=post_handler, methods=["POST"]))
         routes.append(Route("/manage", endpoint=manage_get, methods=["GET"]))
         routes.append(Route("/manage", endpoint=manage_post, methods=["POST"]))
-        return routes  # type: ignore[return-value]
+        return wrap_oauth_rate_limits(routes, self._state.core)  # type: ignore[return-value]
 
     async def create_manage_url(self, access_token: str | None = None) -> str:
         """Create a one-time ``/manage?txn=`` URL for an active access token."""

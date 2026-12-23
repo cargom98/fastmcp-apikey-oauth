@@ -192,7 +192,7 @@ class MemoryStore:
     _grant_hashes: dict[str, set[bytes]] = field(default_factory=dict)
     _manage: dict[str, PendingManage] = field(default_factory=dict)
     _grant_updates: dict[str, GrantCredentialUpdate] = field(default_factory=dict)
-    _clients: dict[str, str] = field(default_factory=dict)
+    _clients: dict[str, tuple[str, datetime | None]] = field(default_factory=dict)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def put_transaction(self, txn: PendingAuthorization) -> None:
@@ -337,13 +337,58 @@ class MemoryStore:
         async with self._lock:
             return self._live_grant_update(key)
 
-    async def put_registered_client(self, client_id: str, client_json: str) -> None:
+    async def put_registered_client(
+        self,
+        client_id: str,
+        client_json: str,
+        *,
+        expires_at: datetime | None = None,
+    ) -> None:
         async with self._lock:
-            self._clients[client_id] = client_json
+            self._purge_expired_clients()
+            self._clients[client_id] = (client_json, expires_at)
 
     async def get_registered_client(self, client_id: str) -> str | None:
         async with self._lock:
-            return self._clients.get(client_id)
+            return self._live_client(client_id)
+
+    async def touch_registered_client(self, client_id: str, expires_at: datetime) -> None:
+        async with self._lock:
+            current = self._clients.get(client_id)
+            if current is None or self._live_client(client_id) is None:
+                return
+            self._clients[client_id] = (current[0], expires_at)
+
+    async def count_registered_clients(self) -> int:
+        async with self._lock:
+            self._purge_expired_clients()
+            return len(self._clients)
+
+    async def purge_expired(self) -> None:
+        async with self._lock:
+            self._purge_expired_clients()
+            now = _wall_now()
+            for txn_id, txn in list(self._transactions.items()):
+                if txn.expires_at <= now:
+                    self._transactions.pop(txn_id, None)
+            for code, record in list(self._codes.items()):
+                if record.expires_at <= now:
+                    self._codes.pop(code, None)
+            for digest, refresh_record in list(self._refresh.items()):
+                if refresh_record.expires_at <= now:
+                    self._refresh.pop(digest, None)
+            for digest, access_record in list(self._access.items()):
+                if access_record.expires_at <= now:
+                    self._access.pop(digest, None)
+            for jti, expires_at in list(self._denied.items()):
+                if expires_at <= now:
+                    self._denied.pop(jti, None)
+            for txn_id, manage in list(self._manage.items()):
+                if manage.expires_at <= now:
+                    self._manage.pop(txn_id, None)
+            for key, update in list(self._grant_updates.items()):
+                if update.expires_at <= now:
+                    self._grant_updates.pop(key, None)
 
     def get_grant_update_sync(self, key: str, now: datetime) -> GrantCredentialUpdate | None:
         """Synchronous overlay read for ``resolve_bearer_sync`` on this store."""
@@ -375,6 +420,22 @@ class MemoryStore:
             self._access.pop(token_hash, None)
             return None
         return record
+
+    def _live_client(self, client_id: str) -> str | None:
+        record = self._clients.get(client_id)
+        if record is None:
+            return None
+        client_json, expires_at = record
+        if expires_at is not None and expires_at <= _wall_now():
+            self._clients.pop(client_id, None)
+            return None
+        return client_json
+
+    def _purge_expired_clients(self) -> None:
+        now = _wall_now()
+        for client_id, (_client_json, expires_at) in list(self._clients.items()):
+            if expires_at is not None and expires_at <= now:
+                self._clients.pop(client_id, None)
 
     def _live_transaction(self, txn_id: str) -> PendingAuthorization | None:
         txn = self._transactions.get(txn_id)

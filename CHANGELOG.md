@@ -14,6 +14,16 @@ All notable changes to `fastmcp-apikey-oauth` are listed here. The package versi
 - SDK adapters recover the PKCE `code_verifier` only from the token handler frame, matching that handler's module and function. Unrelated frames, including another Starlette request on the stack, are ignored. A miss still fails closed with `invalid_grant` and does not consume the code.
 - `OAuthCore.exchange_code` requires the token request `redirect_uri` and rejects a missing or mismatched value with `invalid_grant` before the code is consumed. When the token request includes `resource`, that value must match the audience stored on the code. A mismatch is `invalid_grant`, which `mcp` 1.x can return from the token endpoint.
 
+Dynamic Client Registration is capped and expired, rate limits can follow a trusted proxy and are shared through SQLite, and capability transaction ids are stored as hashes.
+
+### Registration, rate limits, and SQLite hygiene
+
+- `/register` is rate-limited per client IP. Stored clients are capped (`registration_limit.max_clients`, default 256) and unused registrations expire (`registration_limit.unused_ttl`, default 30 days).
+- `trusted_proxies` defaults to empty, so `X-Forwarded-For` is ignored. When the immediate peer is a configured proxy, the limiter keys on the forwarded client address. `/register` and `/authorize` are rate-limited as well (`rate_limit.register_max` default 30, `rate_limit.authorize_max` default 60, same 10 minute window).
+- With `SqliteTokenStore`, those counters live in the database so workers on one host share them. `MemoryStore` keeps the previous in-process counters.
+- SQLite primary keys for `/connect` and `/manage` transactions are SHA-256 hashes of the capability ids, matching authorization codes. The raw capability is not the row id.
+- The database directory is created mode `0700`. The database is opened under a restrictive umask, WAL and SHM files are chmod `0600` on every write, and expired rows are deleted on a timer without waiting for a read.
+
 ## v0.13.0 — 2026-12-23
 
 **Breaking change:** a non-loopback `base_url` now fails construction unless `allowed_redirects` is set or `allow_open_registration=True` is passed. The stdio and proxy `/connect` page now requires the capability URL.

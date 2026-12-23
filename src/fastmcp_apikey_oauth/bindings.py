@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from types import FrameType
 from typing import Any
 
@@ -38,18 +39,20 @@ class SdkState:
 
 
 async def get_client(state: SdkState, client_id: str) -> OAuthClientInformationFull | None:
-    cached = state.clients.get(client_id)
-    if cached is not None:
-        return cached
     getter = getattr(state.core.store, "get_registered_client", None)
-    if not callable(getter):
-        return None
-    raw = await getter(client_id)
-    if not isinstance(raw, str) or not raw:
-        return None
-    client = OAuthClientInformationFull.model_validate_json(raw)
-    state.clients[client_id] = client
-    return client
+    if callable(getter):
+        raw = await getter(client_id)
+        if not isinstance(raw, str) or not raw:
+            state.clients.pop(client_id, None)
+            return None
+        client = OAuthClientInformationFull.model_validate_json(raw)
+        state.clients[client_id] = client
+        toucher = getattr(state.core.store, "touch_registered_client", None)
+        if callable(toucher):
+            ttl = state.core.config.registration_limit.unused_ttl
+            await toucher(client_id, datetime.now(UTC) + ttl)
+        return client
+    return state.clients.get(client_id)
 
 
 async def register_client(state: SdkState, client_info: OAuthClientInformationFull) -> None:
@@ -70,10 +73,15 @@ async def register_client(state: SdkState, client_info: OAuthClientInformationFu
     if client_info.token_endpoint_auth_method == "none":
         client_info.client_secret = None
         client_info.client_secret_expires_at = None
+    await _enforce_registration_cap(state, client_info.client_id)
     state.clients[client_info.client_id] = client_info
     putter = getattr(state.core.store, "put_registered_client", None)
     if callable(putter):
-        await putter(client_info.client_id, client_info.model_dump_json())
+        expires_at = datetime.now(UTC) + state.core.config.registration_limit.unused_ttl
+        try:
+            await putter(client_info.client_id, client_info.model_dump_json(), expires_at=expires_at)
+        except TypeError:
+            await putter(client_info.client_id, client_info.model_dump_json())
 
 
 async def authorize(state: SdkState, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
@@ -191,6 +199,21 @@ async def revoke_token(state: SdkState, token: Any) -> None:
     raw = getattr(token, "token", None)
     if isinstance(raw, str) and raw:
         await state.core.revoke(raw)
+
+
+async def _enforce_registration_cap(state: SdkState, client_id: str) -> None:
+    getter = getattr(state.core.store, "get_registered_client", None)
+    counter = getattr(state.core.store, "count_registered_clients", None)
+    if not callable(counter):
+        if len(state.clients) >= state.core.config.registration_limit.max_clients and client_id not in state.clients:
+            raise RegistrationError("invalid_client_metadata", "registration limit reached")
+        return
+    existing = await getter(client_id) if callable(getter) else None
+    if existing:
+        return
+    count = await counter()
+    if isinstance(count, int) and count >= state.core.config.registration_limit.max_clients:
+        raise RegistrationError("invalid_client_metadata", "registration limit reached")
 
 
 # ``exchange_authorization_code`` still receives only the client and the loaded
