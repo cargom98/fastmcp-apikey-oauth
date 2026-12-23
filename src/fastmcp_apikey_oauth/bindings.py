@@ -7,6 +7,8 @@ redirect policy, or token wrapping.
 from __future__ import annotations
 
 import inspect
+from dataclasses import dataclass
+from types import FrameType
 from typing import Any
 
 from mcp.server.auth.provider import (
@@ -117,11 +119,14 @@ async def exchange_authorization_code(
     client: OAuthClientInformationFull,
     authorization_code: AuthorizationCode,
 ) -> OAuthToken:
+    token_request = await _sdk_token_request()
     try:
         issued = await state.core.exchange_code(
             code=authorization_code.code,
             client_id=client.client_id,
-            code_verifier=await _sdk_code_verifier(),
+            code_verifier=token_request.code_verifier,
+            redirect_uri=token_request.redirect_uri,
+            resource=token_request.resource,
         )
     except CoreError as exc:
         raise _token_error(exc) from None
@@ -188,37 +193,105 @@ async def revoke_token(state: SdkState, token: Any) -> None:
         await state.core.revoke(raw)
 
 
-async def _sdk_code_verifier() -> str:
-    """Return the token request's PKCE verifier.
+# ``exchange_authorization_code`` still receives only the client and the loaded
+# code on mcp 1.x, mcp 2.x, and FastMCP 4.x. Recover token-request fields from
+# that handler frame only. Prefer an SDK hook if a later release adds one.
+_TOKEN_HANDLER_FRAMES = frozenset(
+    {
+        ("mcp.server.auth.handlers.token", "handle"),
+        ("fastmcp.server.auth.auth", "handle"),
+    }
+)
+
+
+@dataclass(frozen=True)
+class _SdkTokenRequest:
+    """Token-request fields recovered from the SDK token handler."""
+
+    code_verifier: str = ""
+    redirect_uri: str | None = None
+    resource: str | None = None
+
+
+def _is_token_handler_frame(frame: FrameType) -> bool:
+    module = frame.f_globals.get("__name__")
+    return isinstance(module, str) and (module, frame.f_code.co_name) in _TOKEN_HANDLER_FRAMES
+
+
+def _optional_text(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value)
+    return text or None
+
+
+def _token_request_fields(token_request: object) -> _SdkTokenRequest | None:
+    if token_request is None:
+        return None
+    verifier = getattr(token_request, "code_verifier", None)
+    redirect_uri = _optional_text(getattr(token_request, "redirect_uri", None))
+    resource = _optional_text(getattr(token_request, "resource", None))
+    if not isinstance(verifier, str):
+        verifier = ""
+    if not verifier and redirect_uri is None and resource is None:
+        return None
+    return _SdkTokenRequest(code_verifier=verifier, redirect_uri=redirect_uri, resource=resource)
+
+
+def _form_fields(form: Any) -> _SdkTokenRequest | None:
+    getter = getattr(form, "get", None)
+    if not callable(getter):
+        return None
+    verifier = getter("code_verifier")
+    redirect_uri = _optional_text(getter("redirect_uri"))
+    resource = _optional_text(getter("resource"))
+    if not isinstance(verifier, str):
+        verifier = ""
+    if not verifier and redirect_uri is None and resource is None:
+        return None
+    return _SdkTokenRequest(code_verifier=verifier, redirect_uri=redirect_uri, resource=resource)
+
+
+async def _fields_from_token_handler_frame(frame: FrameType) -> _SdkTokenRequest | None:
+    recovered = _token_request_fields(frame.f_locals.get("token_request"))
+    if recovered is not None:
+        return recovered
+    form_data = frame.f_locals.get("form_data")
+    recovered = _form_fields(form_data)
+    if recovered is not None:
+        return recovered
+    request = frame.f_locals.get("request")
+    form_reader = getattr(request, "form", None)
+    if not callable(form_reader):
+        return None
+    try:
+        form = await form_reader()
+    except Exception:
+        return None
+    return _form_fields(form)
+
+
+async def _sdk_token_request() -> _SdkTokenRequest:
+    """Return token-request fields from the SDK token handler frame.
 
     ``mcp`` 2.x, ``mcp`` 1.x, and FastMCP 4.x verify S256 in ``TokenHandler``
-    and then call ``exchange_authorization_code`` without the verifier. The
-    core still requires it, so this reads the verifier from that handler's
-    request. A missing verifier fails closed.
+    and then call ``exchange_authorization_code`` without the verifier,
+    ``redirect_uri``, or ``resource``. The core still requires the verifier
+    and ``redirect_uri``, so this reads those fields from that handler.
+    Unrelated frames are ignored. A miss fails closed.
     """
 
     frame = inspect.currentframe()
     try:
         while frame is not None:
-            token_request = frame.f_locals.get("token_request")
-            verifier = getattr(token_request, "code_verifier", None)
-            if isinstance(verifier, str) and verifier:
-                return verifier
-            request = frame.f_locals.get("request")
-            form_reader = getattr(request, "form", None)
-            if callable(form_reader):
-                try:
-                    form = await form_reader()
-                except Exception:
-                    form = None
-                if form is not None:
-                    value = form.get("code_verifier")
-                    if isinstance(value, str) and value:
-                        return value
+            if _is_token_handler_frame(frame):
+                recovered = await _fields_from_token_handler_frame(frame)
+                if recovered is not None:
+                    return recovered
             frame = frame.f_back
     finally:
         del frame
-    return ""
+    return _SdkTokenRequest()
 
 
 def _oauth_token(issued: IssuedTokens) -> OAuthToken:

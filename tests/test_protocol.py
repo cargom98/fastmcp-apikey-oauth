@@ -499,6 +499,7 @@ def test_access_token_claims_do_not_contain_the_key(fernet_key: str) -> None:
             code=code,
             client_id="c",
             code_verifier="verifier-value-which-is-long-enough",
+            redirect_uri="http://127.0.0.1:9/cb",
         )
         token = await provider.load_access_token(issued.access_token)
         assert token is not None
@@ -572,6 +573,116 @@ def test_adapter_exchange_without_a_token_request_fails_closed(fernet_key: str) 
     except ImportError:
         pytest.skip("mcp is not installed")
     asyncio.run(scenario())
+
+
+async def _code_from_dance(client: httpx.AsyncClient) -> tuple[str, str, str]:
+    registered = await client.post(
+        "/register",
+        json={
+            "redirect_uris": ["http://127.0.0.1:9876/callback"],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "client_name": "generic-test",
+            "scope": "openid",
+        },
+    )
+    assert registered.status_code == 201, registered.text
+    client_id = registered.json()["client_id"]
+    verifier, challenge = _pkce()
+    authorize = await client.get(
+        "/authorize",
+        params={
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": "http://127.0.0.1:9876/callback",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "xyz",
+            "scope": "openid",
+            "resource": "http://127.0.0.1:8765/mcp",
+        },
+        follow_redirects=False,
+    )
+    assert authorize.status_code == 302, authorize.text
+    connect = urlparse(authorize.headers["location"])
+    page = await client.get(connect.path, params={"txn": parse_qs(connect.query)["txn"][0]})
+    csrf = page.cookies["apikey_oauth_csrf"]
+    posted = await client.post(
+        "/connect",
+        data={
+            "txn": parse_qs(connect.query)["txn"][0],
+            "csrf_token": csrf,
+            "api_key": API_KEY,
+        },
+        follow_redirects=False,
+    )
+    assert posted.status_code == 302, posted.text
+    code = parse_qs(urlparse(posted.headers["location"]).query)["code"][0]
+    return client_id, code, verifier
+
+
+@pytest.mark.parametrize("factory", _cases())
+async def test_token_request_redirect_and_resource_binding(factory: Callable[..., Any], fernet_key: str) -> None:
+    app = factory(fernet_key)
+    client = await _client(app)
+    try:
+        client_id, code, verifier = await _code_from_dance(client)
+        mismatched_redirect = await client.post(
+            "/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": "http://127.0.0.1:9876/other",
+                "client_id": client_id,
+                "code_verifier": verifier,
+                "resource": "http://127.0.0.1:8765/mcp",
+            },
+        )
+        assert mismatched_redirect.status_code in {400, 401}
+        assert mismatched_redirect.json()["error"] in {"invalid_grant", "invalid_request"}
+
+        missing_redirect = await client.post(
+            "/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "client_id": client_id,
+                "code_verifier": verifier,
+                "resource": "http://127.0.0.1:8765/mcp",
+            },
+        )
+        assert missing_redirect.status_code in {400, 401}
+        assert missing_redirect.json()["error"] in {"invalid_grant", "invalid_request"}
+
+        mismatched_resource = await client.post(
+            "/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": "http://127.0.0.1:9876/callback",
+                "client_id": client_id,
+                "code_verifier": verifier,
+                "resource": "http://127.0.0.1:8765/other",
+            },
+        )
+        assert mismatched_resource.status_code in {400, 401}
+        assert mismatched_resource.json()["error"] in {"invalid_grant", "invalid_request", "invalid_target"}
+
+        omitted_resource = await client.post(
+            "/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": "http://127.0.0.1:9876/callback",
+                "client_id": client_id,
+                "code_verifier": verifier,
+            },
+        )
+        assert omitted_resource.status_code == 200, omitted_resource.text
+        assert omitted_resource.json()["access_token"]
+    finally:
+        await _close(client)
 
 
 async def _revoke(

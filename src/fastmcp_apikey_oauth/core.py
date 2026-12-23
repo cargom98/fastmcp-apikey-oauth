@@ -473,6 +473,8 @@ class OAuthCore:
         code: str,
         client_id: str,
         code_verifier: str | None = None,
+        redirect_uri: str | None = None,
+        resource: str | None = None,
     ) -> IssuedTokens:
         async with self._lock:
             peeked = await self.store.peek_authorization_code(code)
@@ -484,6 +486,12 @@ class OAuthCore:
                 raise CoreError("invalid_grant", "PKCE verification failed")
             if not pkce_matches(code_verifier, peeked.code_challenge):
                 raise CoreError("invalid_grant", "PKCE verification failed")
+            if not isinstance(redirect_uri, str) or not redirect_uri or redirect_uri != peeked.redirect_uri:
+                raise CoreError("invalid_grant", "redirect_uri does not match")
+            if resource is not None and (
+                not isinstance(resource, str) or not resources_match(resource, peeked.resource)
+            ):
+                raise CoreError("invalid_grant", "resource does not match this server")
             record = await self.store.take_authorization_code(code)
             if record is None:
                 raise CoreError("invalid_grant", "authorization code is not valid")

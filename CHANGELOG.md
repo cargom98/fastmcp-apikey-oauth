@@ -9,6 +9,11 @@ All notable changes to `fastmcp-apikey-oauth` are listed here. The package versi
 - Loopback, for the redirect allow-list bypass and the `/connect` warning, is only `localhost`, `127.0.0.1`, and `::1`. Names such as `anything.localhost` are non-loopback: an unlisted `https://anything.localhost/...` redirect is rejected when `allowed_redirects` is set, and the consent page shows the remote-host warning.
 - The same exact host set is used for hosted-issuer detection and for proxy HTTP URLs. A `base_url` of `https://app.localhost` is a non-loopback issuer and requires `allowed_redirects` unless `allow_open_registration=True`. HTTP proxy URLs on `*.localhost` are refused. The stdio and proxy `/connect` Host check is unchanged: it still accepts only `127.0.0.1:<port>` or `localhost:<port>`.
 
+### Token exchange
+
+- SDK adapters recover the PKCE `code_verifier` only from the token handler frame, matching that handler's module and function. Unrelated frames, including another Starlette request on the stack, are ignored. A miss still fails closed with `invalid_grant` and does not consume the code.
+- `OAuthCore.exchange_code` requires the token request `redirect_uri` and rejects a missing or mismatched value with `invalid_grant` before the code is consumed. When the token request includes `resource`, that value must match the audience stored on the code. A mismatch is `invalid_grant`, which `mcp` 1.x can return from the token endpoint.
+
 ## v0.13.0 — 2026-12-23
 
 **Breaking change:** a non-loopback `base_url` now fails construction unless `allowed_redirects` is set or `allow_open_registration=True` is passed. The stdio and proxy `/connect` page now requires the capability URL.
