@@ -42,6 +42,34 @@ def registration_options(scopes: Iterable[str]) -> ClientRegistrationOptions:
     return ClientRegistrationOptions(enabled=True, valid_scopes=ordered, default_scopes=ordered)
 
 
+def revocation_options() -> RevocationOptions:
+    """Serve and advertise ``/revoke``. The SDK leaves this off unless asked."""
+
+    _allow_public_client_revocation()
+    return RevocationOptions(enabled=True)
+
+
+def _allow_public_client_revocation() -> None:
+    """Let ``token_endpoint_auth_method=none`` clients omit ``client_secret`` on ``/revoke``.
+
+    ``mcp`` 1.x marks ``RevocationRequest.client_secret`` required, so a public
+    client that sends only ``token`` and ``client_id`` is rejected before the
+    provider runs. ``mcp`` 2.x already defaults the field to ``None``. Client
+    authentication still runs first and still requires a secret when the
+    registered client has one.
+    """
+
+    try:
+        from mcp.server.auth.handlers.revoke import RevocationRequest
+    except ImportError:
+        return
+    field = RevocationRequest.model_fields.get("client_secret")
+    if field is None or not field.is_required():
+        return
+    field.default = None
+    RevocationRequest.model_rebuild(force=True)
+
+
 def rewrite_discovery_routes(
     routes: Sequence[BaseRoute],
     *,
@@ -55,7 +83,7 @@ def rewrite_discovery_routes(
         preserved_url(issuer),
         None,
         registration_options(accepted_scopes),
-        RevocationOptions(),
+        revocation_options(),
     )
     metadata.issuer = preserved_url(issuer)
     advertised = sorted(scope for scope in accepted_scopes if scope != "offline_access")

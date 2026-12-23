@@ -93,7 +93,9 @@ def _official_app(fernet_key: str, *, store: Any = None) -> Any:
         server.settings.stateless_http = True
         server.settings.json_response = True
         app = server.streamable_http_app()
-    return finalize_app(app, provider)
+    finalized = finalize_app(app, provider)
+    finalized._test_provider = provider  # type: ignore[attr-defined]
+    return finalized
 
 
 def _fastmcp_app(fernet_key: str, *, store: Any = None) -> Any:
@@ -110,7 +112,9 @@ def _fastmcp_app(fernet_key: str, *, store: Any = None) -> Any:
         key = get_api_key()
         return "ok:" + hashlib.sha256(key.encode()).hexdigest()[:12]
 
-    return server.http_app(path="/mcp", stateless_http=True, json_response=True, transport="http")
+    app = server.http_app(path="/mcp", stateless_http=True, json_response=True, transport="http")
+    app._test_provider = provider  # type: ignore[attr-defined]
+    return app
 
 
 def _cases() -> list[Any]:
@@ -179,6 +183,7 @@ async def _dance(client: httpx.AsyncClient, *, verifier_ok: bool = True, scopes:
     assert "offline_access" not in (meta.get("scopes_supported") or [])
     assert "none" in meta["token_endpoint_auth_methods_supported"]
     assert meta["registration_endpoint"].endswith("/register")
+    assert str(meta["revocation_endpoint"]).endswith("/revoke")
 
     registered = await client.post(
         "/register",
@@ -567,3 +572,272 @@ def test_adapter_exchange_without_a_token_request_fails_closed(fernet_key: str) 
     except ImportError:
         pytest.skip("mcp is not installed")
     asyncio.run(scenario())
+
+
+async def _revoke(
+    client: httpx.AsyncClient,
+    *,
+    token: str,
+    client_id: str,
+    hint: str = "access_token",
+) -> httpx.Response:
+    response = await client.post(
+        "/revoke",
+        data={"token": token, "client_id": client_id, "token_type_hint": hint},
+    )
+    assert API_KEY not in response.text
+    assert token not in response.text
+    return response
+
+
+async def _mcp_initialize_status(client: httpx.AsyncClient, access_token: str) -> int:
+    initialized = await client.post(
+        "/mcp",
+        headers={
+            "authorization": f"Bearer {access_token}",
+            "accept": "application/json, text/event-stream",
+            "content-type": "application/json",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "generic", "version": "0"},
+            },
+        },
+    )
+    return initialized.status_code
+
+
+def _token_digest(token: str) -> bytes:
+    return hashlib.sha256(token.encode()).digest()
+
+
+def _option_b_jti(fernet_key: str, token: str) -> str:
+    from fastmcp_apikey_oauth.crypto import FernetSecretBox
+
+    payload = FernetSecretBox([fernet_key]).decrypt_json(token)
+    assert payload is not None
+    jti = payload.get("jti")
+    assert isinstance(jti, str) and jti
+    return jti
+
+
+@pytest.mark.parametrize("factory", _cases())
+async def test_metadata_advertises_revocation_endpoint(factory: Callable[..., Any], fernet_key: str) -> None:
+    app = factory(fernet_key)
+    client = await _client(app)
+    try:
+        metadata = await client.get("/.well-known/oauth-authorization-server")
+        assert metadata.status_code == 200
+        meta = metadata.json()
+        assert str(meta["revocation_endpoint"]).endswith("/revoke")
+        openid = await client.get("/.well-known/openid-configuration")
+        assert openid.status_code == 200
+        assert str(openid.json()["revocation_endpoint"]).endswith("/revoke")
+        missing = await client.post("/revoke", data={"token": "unused"})
+        assert missing.status_code in {400, 401}
+        assert API_KEY not in missing.text
+    finally:
+        await _close(client)
+
+
+@pytest.mark.parametrize("factory", _cases())
+async def test_revoke_option_a_deletes_the_grant(
+    factory: Callable[..., Any],
+    fernet_key: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from fastmcp_apikey_oauth.store import MemoryStore
+
+    store = MemoryStore()
+    app = factory(fernet_key, store=store)
+    client = await _client(app)
+    try:
+        with caplog.at_level(logging.DEBUG, logger="fastmcp_apikey_oauth"):
+            tokens = await _dance(client)
+            assert await _mcp_initialize_status(client, tokens["access_token"]) == 200
+            revoked = await _revoke(client, token=tokens["access_token"], client_id=tokens["client_id"])
+        assert revoked.status_code == 200, revoked.text
+        assert await store.get_access_token(_token_digest(tokens["access_token"])) is None
+        assert await store.peek_refresh_token(_token_digest(tokens["refresh_token"])) is None
+        assert await _mcp_initialize_status(client, tokens["access_token"]) == 401
+        refreshed = await client.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "client_id": tokens["client_id"],
+            },
+        )
+        assert refreshed.status_code in {400, 401}
+        assert API_KEY not in caplog.text
+        assert tokens["access_token"] not in caplog.text
+        assert tokens["refresh_token"] not in caplog.text
+    finally:
+        await _close(client)
+
+
+@pytest.mark.parametrize("factory", _cases())
+async def test_revoke_option_b_records_the_jti(
+    factory: Callable[..., Any],
+    fernet_key: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    app = factory(fernet_key)
+    client = await _client(app)
+    try:
+        with caplog.at_level(logging.DEBUG, logger="fastmcp_apikey_oauth"):
+            tokens = await _dance(client)
+            access_jti = _option_b_jti(fernet_key, tokens["access_token"])
+            refresh_jti = _option_b_jti(fernet_key, tokens["refresh_token"])
+            revoked = await _revoke(client, token=tokens["access_token"], client_id=tokens["client_id"])
+        assert revoked.status_code == 200, revoked.text
+        store = app._test_provider._state.core.store
+        assert await store.jti_denied(access_jti)
+        assert await store.jti_denied(refresh_jti)
+        assert await _mcp_initialize_status(client, tokens["access_token"]) == 401
+        refreshed = await client.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "client_id": tokens["client_id"],
+            },
+        )
+        assert refreshed.status_code in {400, 401}
+        assert API_KEY not in caplog.text
+        assert tokens["access_token"] not in caplog.text
+    finally:
+        await _close(client)
+
+
+@pytest.mark.parametrize("factory", _cases())
+async def test_revoke_survives_sqlite_reopen(
+    factory: Callable[..., Any],
+    fernet_key: str,
+    tmp_path: Any,
+) -> None:
+    from pathlib import Path
+
+    from fastmcp_apikey_oauth.sqlite_store import SqliteTokenStore
+
+    path = Path(tmp_path) / "tokens.sqlite"
+    store = SqliteTokenStore(path, fernet_keys=[fernet_key])
+    app = factory(fernet_key, store=store)
+    client = await _client(app)
+    try:
+        tokens = await _dance(client)
+        revoked = await _revoke(client, token=tokens["access_token"], client_id=tokens["client_id"])
+        assert revoked.status_code == 200, revoked.text
+        assert await store.get_access_token(_token_digest(tokens["access_token"])) is None
+    finally:
+        await _close(client)
+        store.close()
+
+    restored = SqliteTokenStore(path, fernet_keys=[fernet_key])
+    restarted = factory(fernet_key, store=restored)
+    client = await _client(restarted)
+    try:
+        assert await _mcp_initialize_status(client, tokens["access_token"]) == 401
+        refreshed = await client.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "client_id": tokens["client_id"],
+            },
+        )
+        assert refreshed.status_code in {400, 401}
+        metadata = await client.get("/.well-known/oauth-authorization-server")
+        assert str(metadata.json()["revocation_endpoint"]).endswith("/revoke")
+    finally:
+        await _close(client)
+        restored.close()
+
+
+@pytest.mark.parametrize("which", ["official-mcp", "fastmcp"])
+async def test_option_b_revocation_survives_sqlite_reopen(
+    which: str,
+    fernet_key: str,
+    tmp_path: Any,
+) -> None:
+    from pathlib import Path
+
+    from fastmcp_apikey_oauth.sqlite_store import SqliteTokenStore
+
+    if which == "official-mcp":
+        try:
+            import mcp.server  # noqa: F401
+        except ImportError:
+            try:
+                import mcp.server.fastmcp  # noqa: F401
+            except ImportError:
+                pytest.skip("mcp is not installed")
+        factory = _official_app
+    else:
+        if importlib.util.find_spec("fastmcp") is None:
+            pytest.skip("fastmcp is not installed")
+        factory = _fastmcp_app
+
+    path = Path(tmp_path) / "option-b.sqlite"
+    store = SqliteTokenStore(path, fernet_keys=[fernet_key])
+    app, provider = _option_b_sqlite_app(factory, fernet_key, store)
+    client = await _client(app)
+    try:
+        tokens = await _dance(client)
+        access_jti = _option_b_jti(fernet_key, tokens["access_token"])
+        refresh_jti = _option_b_jti(fernet_key, tokens["refresh_token"])
+        revoked = await _revoke(client, token=tokens["access_token"], client_id=tokens["client_id"])
+        assert revoked.status_code == 200, revoked.text
+        assert await store.jti_denied(access_jti)
+        assert await store.jti_denied(refresh_jti)
+        blob = path.read_bytes()
+        wal = Path(str(path) + "-wal")
+        if wal.exists():
+            blob += wal.read_bytes()
+        assert API_KEY.encode() not in blob
+        assert tokens["access_token"].encode() not in blob
+        assert tokens["refresh_token"].encode() not in blob
+    finally:
+        await _close(client)
+        store.close()
+
+    restored = SqliteTokenStore(path, fernet_keys=[fernet_key])
+    restarted, _provider_again = _option_b_sqlite_app(factory, fernet_key, restored)
+    client = await _client(restarted)
+    try:
+        assert await restored.jti_denied(access_jti)
+        assert await restored.jti_denied(refresh_jti)
+        assert await _mcp_initialize_status(client, tokens["access_token"]) == 401
+        loaded = await _provider_again.load_access_token(tokens["access_token"])
+        assert loaded is None
+        refreshed = await client.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "client_id": tokens["client_id"],
+            },
+        )
+        assert refreshed.status_code in {400, 401}
+    finally:
+        await _close(client)
+        restored.close()
+
+
+def _option_b_sqlite_app(factory: Callable[..., Any], fernet_key: str, store: Any) -> tuple[Any, Any]:
+    """Build an Option B app whose denylist lives in ``store``.
+
+    Passing ``token_store`` to the provider selects Option A. Option B keeps
+    Fernet-wrapped tokens, so the SQLite store is attached after construction
+    and used for codes, clients, and the ``jti`` denylist.
+    """
+
+    app = factory(fernet_key)
+    provider = app._test_provider
+    provider._state.core.store = store
+    return app, provider

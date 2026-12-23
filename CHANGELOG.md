@@ -18,6 +18,11 @@ Hosted authorization servers now require a redirect allow-list, and the document
 - `GET /connect` without that capability does not render the form and does not set the CSRF cookie. `POST /connect` also requires the capability.
 - Requests whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` are rejected. The proxy reuses this loopback form.
 
+### Token revocation
+
+- Both adapters enable the OAuth `/revoke` endpoint with `RevocationOptions(enabled=True)`. Authorization-server metadata advertises `revocation_endpoint`. Public clients may omit `client_secret`, including on `mcp` 1.x.
+- Revoking an Option A token deletes the grant. Revoking an Option B token records the `jti` until the token expires. A SQLite store keeps either revocation after the process reopens the database.
+
 ## v0.12.0 — 2026-12-22
 
 Authorization-code exchange now requires PKCE, Dynamic Client Registration can restrict redirect URIs, and Option A grants can persist in an encrypted SQLite store across restarts. The README and HTML docs also cover install and update.
