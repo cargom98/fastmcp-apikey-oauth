@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Literal
 
+from fastmcp_apikey_oauth.client_ip import TrustedProxy, parse_trusted_proxies
 from fastmcp_apikey_oauth.keychain import KeychainUnavailable, get_or_create_wrapping_key
 from fastmcp_apikey_oauth.urls import (
     default_resource_url,
@@ -24,6 +25,8 @@ ValidateKey = Callable[[str], Awaitable[None] | None]
 DEFAULT_ACCEPTED_SCOPES = frozenset({"openid", "email", "profile", "offline_access"})
 _MAX_AUTH_CODE_TTL = timedelta(seconds=300)
 _DEFAULT_TXN_TTL = timedelta(minutes=10)
+_DEFAULT_MAX_REGISTERED_CLIENTS = 256
+_DEFAULT_UNUSED_CLIENT_TTL = timedelta(days=30)
 
 
 @dataclass(frozen=True)
@@ -38,10 +41,30 @@ class FormOptions:
 
 @dataclass(frozen=True)
 class RateLimit:
-    """Failed ``validate_key`` calls per client IP. Phase 1 keeps the counter in memory."""
+    """Per-IP limits. Sign-in counts failed ``validate_key`` calls.
+
+    ``register_max`` and ``authorize_max`` count requests to ``/register`` and
+    ``/authorize`` in the same window. Defaults stay high enough for local
+    loopback clients that register once and open the browser a few times.
+    """
 
     max_failures: int = 5
     window: timedelta = timedelta(minutes=10)
+    register_max: int = 30
+    authorize_max: int = 60
+
+
+@dataclass(frozen=True)
+class RegistrationLimit:
+    """Cap and unused-client expiry for Dynamic Client Registration.
+
+    ``max_clients`` bounds stored registrations. ``unused_ttl`` drops a client
+    that has not been loaded for that long. Defaults do not affect a local
+    process that registers a handful of desktop clients.
+    """
+
+    max_clients: int = _DEFAULT_MAX_REGISTERED_CLIENTS
+    unused_ttl: timedelta = _DEFAULT_UNUSED_CLIENT_TTL
 
 
 @dataclass(frozen=True)
@@ -64,6 +87,8 @@ class ApiKeyOAuthConfig:
     rate_limit: RateLimit
     allowed_redirects: tuple[str, ...] | None
     allow_open_registration: bool
+    trusted_proxies: tuple[TrustedProxy, ...]
+    registration_limit: RegistrationLimit
 
     @property
     def option_a(self) -> bool:
@@ -96,6 +121,8 @@ def parse_provider_args(
     rate_limit: RateLimit | None = None,
     allowed_redirects: Sequence[str] | None = None,
     allow_open_registration: bool = False,
+    trusted_proxies: Sequence[str] | None = None,
+    registration_limit: RegistrationLimit | None = None,
 ) -> ApiKeyOAuthConfig:
     """Validate constructor arguments. The issuer string is not rewritten."""
 
@@ -116,8 +143,18 @@ def parse_provider_args(
     limit = rate_limit or RateLimit()
     if limit.max_failures < 1:
         raise ValueError("rate_limit.max_failures must be at least 1")
+    if limit.register_max < 1:
+        raise ValueError("rate_limit.register_max must be at least 1")
+    if limit.authorize_max < 1:
+        raise ValueError("rate_limit.authorize_max must be at least 1")
     if limit.window <= timedelta(0):
         raise ValueError("rate_limit.window must be positive")
+    registration = registration_limit or RegistrationLimit()
+    if registration.max_clients < 1:
+        raise ValueError("registration_limit.max_clients must be at least 1")
+    if registration.unused_ttl <= timedelta(0):
+        raise ValueError("registration_limit.unused_ttl must be positive")
+    proxies = parse_trusted_proxies(trusted_proxies)
     scopes = DEFAULT_ACCEPTED_SCOPES if accepted_scopes is None else frozenset(accepted_scopes)
     if any(not scope or " " in scope for scope in scopes):
         raise ValueError("accepted_scopes entries must be non-empty and must not contain spaces")
@@ -146,6 +183,8 @@ def parse_provider_args(
         rate_limit=limit,
         allowed_redirects=redirects,
         allow_open_registration=allow_open_registration,
+        trusted_proxies=proxies,
+        registration_limit=registration,
     )
 
 

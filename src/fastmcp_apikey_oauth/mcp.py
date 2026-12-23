@@ -42,6 +42,7 @@ from fastmcp_apikey_oauth.bindings import revoke_token as bind_revoke
 from fastmcp_apikey_oauth.config import (
     FormOptions,
     RateLimit,
+    RegistrationLimit,
     ValidateKey,
     parse_provider_args,
 )
@@ -53,7 +54,7 @@ from fastmcp_apikey_oauth.discovery import (
     revocation_options,
 )
 from fastmcp_apikey_oauth.errors import ApiKeyOAuthError
-from fastmcp_apikey_oauth.http import connect_handlers, manage_handlers
+from fastmcp_apikey_oauth.http import connect_handlers, manage_handlers, wrap_oauth_rate_limits
 from fastmcp_apikey_oauth.store import TokenStore
 
 
@@ -79,6 +80,8 @@ class ApiKeyOAuthProvider:
         rate_limit: RateLimit | None = None,
         allowed_redirects: Sequence[str] | None = None,
         allow_open_registration: bool = False,
+        trusted_proxies: Sequence[str] | None = None,
+        registration_limit: RegistrationLimit | None = None,
         list_tools: Any = None,
         mcp: Any = None,
         server: Any = None,
@@ -100,6 +103,8 @@ class ApiKeyOAuthProvider:
             rate_limit=rate_limit,
             allowed_redirects=allowed_redirects,
             allow_open_registration=allow_open_registration,
+            trusted_proxies=trusted_proxies,
+            registration_limit=registration_limit,
         )
         self.config = config
         self._state = SdkState(OAuthCore(config, list_tools=list_tools))
@@ -273,9 +278,11 @@ def finalize_app(app: Any, provider: ApiKeyOAuthProvider) -> Any:
     inside ``AuthSettings``; this puts the operator's string back.
     """
 
-    return finalize_starlette_app(
+    finalized = finalize_starlette_app(
         app,
         issuer=provider.config.base_url,
         resource=provider.config.resource_url,
         accepted_scopes=provider.config.accepted_scopes,
     )
+    finalized.router.routes = wrap_oauth_rate_limits(list(finalized.router.routes), provider._state.core)
+    return finalized

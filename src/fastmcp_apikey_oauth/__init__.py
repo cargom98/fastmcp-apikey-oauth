@@ -5,7 +5,7 @@ Import adapters from :mod:`fastmcp_apikey_oauth.mcp` or
 either host SDK.
 """
 
-from fastmcp_apikey_oauth.config import ApiKeyOAuthConfig, FormOptions, RateLimit
+from fastmcp_apikey_oauth.config import ApiKeyOAuthConfig, FormOptions, RateLimit, RegistrationLimit
 from fastmcp_apikey_oauth.context import (
     create_current_manage_url,
     current_api_key,
@@ -24,6 +24,7 @@ __all__ = [
     "InvalidApiKey",
     "MemoryStore",
     "RateLimit",
+    "RegistrationLimit",
     "SqliteTokenStore",
     "TokenStore",
     "ToolPermissionPolicy",

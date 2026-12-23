@@ -104,7 +104,7 @@ Rules for every implementation:
 
 `MemoryStore` is single-process and loses codes on restart. A restart during sign-in forces a new browser flow. That is acceptable for Phase 1 localhost. It is not acceptable for more than one worker.
 
-`SqliteTokenStore` implements the full protocol for a single host. Pass it as `token_store` to select Option A and keep grants, refresh tokens, the `jti` denylist, and dynamically registered clients across a restart. `MemoryStore` remains the default. SQLite uses WAL and a single writer. Every row payload is Fernet ciphertext under the same `fernet_keys` as the provider. Lookup ids are hashes of codes and tokens. The wrapping key is not written next to the database, and the file mode is `0600`. Redis is not shipped yet. Operators may put the database on an encrypted volume; application-level encryption is still required so a database dump is not the API key.
+`SqliteTokenStore` implements the full protocol for a single host. Pass it as `token_store` to select Option A and keep grants, refresh tokens, the `jti` denylist, and dynamically registered clients across a restart. `MemoryStore` remains the default. SQLite uses WAL and a single writer. Every row payload is Fernet ciphertext under the same `fernet_keys` as the provider. Lookup ids are hashes of codes, tokens, and `/connect` plus `/manage` capability transaction ids. The wrapping key is not written next to the database. The database directory is mode `0700`, the database file is mode `0600`, and WAL plus SHM files are chmod `0600` on every write. Rate-limit counters for a SQLite deployment are stored in the same database. Redis is not shipped yet. Operators may put the database on an encrypted volume; application-level encryption is still required so a database dump is not the API key.
 
 A KMS envelope is a conforming `SecretBox` behind the core: the store still receives ciphertext. The interface does not grow a KMS-specific method in Phase 2. Operators who need KMS implement `SecretBox.encrypt` / `decrypt` and pass it to the core. `FernetSecretBox` and `MultiFernetSecretBox` ship with the library.
 
@@ -119,7 +119,7 @@ A KMS envelope is a conforming `SecretBox` behind the core: the store still rece
 
 The authorization server should issue short-lived access tokens. One hour is the default, not a floor. Operators may set a shorter `access_token_ttl`.
 
-Expired rows may be deleted lazily on read. Phase 2 SQLite also deletes expired rows on a timer. Redis uses key TTL plus an explicit check of `expires_at` inside the payload so a missed TTL cannot resurrect a secret.
+Expired rows may be deleted lazily on read. SQLite also deletes expired rows on a timer, and unused Dynamic Client Registration rows expire after `registration_limit.unused_ttl` (default 30 days). Redis uses key TTL plus an explicit check of `expires_at` inside the payload so a missed TTL cannot resurrect a secret.
 
 ## Refresh token rotation
 

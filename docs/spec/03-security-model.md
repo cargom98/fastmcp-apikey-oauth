@@ -68,7 +68,9 @@ All authorization-server endpoints must be served over HTTPS. All redirect URIs 
 
 ### Key validation and rate limiting
 
-`validate_key` runs before a code is issued, so a typo does not become a stored credential. Failures are generic. The default limiter is 5 failed validations per client IP per 10 minutes. Without it, the form is an oracle for guessed keys.
+`validate_key` runs before a code is issued, so a typo does not become a stored credential. Failures are generic. The default limiter is 5 failed validations per client IP per 10 minutes. Without it, the form is an oracle for guessed keys. `/register` and `/authorize` are rate-limited per IP as well. The limiter keys on `request.client.host` and ignores `X-Forwarded-For` unless `trusted_proxies` names the immediate peer. A SQLite store shares those counters across workers. Dynamic Client Registration is capped and unused clients expire, so `/register` cannot grow the store without bound.
+
+`/connect?txn=` and `/manage?txn=` ids are capability URLs. SQLite stores SHA-256 of those ids as the row key, the same way authorization codes are stored. A database file, backup, or WAL snapshot therefore does not contain the live capability as a primary key.
 
 ### No upstream token passthrough
 

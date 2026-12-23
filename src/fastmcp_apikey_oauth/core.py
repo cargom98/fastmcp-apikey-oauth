@@ -44,6 +44,7 @@ from fastmcp_apikey_oauth.permissions import (
     tools_from_payload,
     tools_to_payload,
 )
+from fastmcp_apikey_oauth.ratelimit import limiter_for
 from fastmcp_apikey_oauth.redact import install_redacting_filter, logger, register_secret
 from fastmcp_apikey_oauth.store import (
     AccessTokenRecord,
@@ -144,7 +145,7 @@ class OAuthCore:
         self.clock: Callable[[], float] = time.time
         self._grace: dict[bytes, _Grace] = {}
         self._siblings: dict[str, str] = {}
-        self._failures: dict[str, list[float]] = {}
+        self._limiter = limiter_for(self.store)
         self._lock = asyncio.Lock()
         register_core(self)
         if config.refresh_token_rotation == "reuse":
@@ -255,7 +256,7 @@ class OAuthCore:
         if pending is None or not _csrf_matches(pending.csrf_token, form_csrf, cookie_csrf):
             logger.info("rejected connect submission")
             return self._json_or_message(wants_json, SIGN_IN_EXPIRED, 400)
-        retry = self._retry_after(client_ip)
+        retry = await self._retry_after(client_ip)
         if retry is not None:
             logger.info("connect form rate limit reached")
             if wants_json:
@@ -267,14 +268,14 @@ class OAuthCore:
                 )
             return SubmitResult(kind="message", status_code=429, retry_after=retry)
         if not api_key:
-            self._record_failure(client_ip)
+            await self._record_failure(client_ip)
             return await self._reject_key(pending, wants_json=wants_json)
         register_secret(api_key)
         try:
             await _invoke_validate_key(self.config.validate_key, api_key)
         except (InvalidApiKey, ValueError):
             logger.info("API key rejected")
-            self._record_failure(client_ip)
+            await self._record_failure(client_ip)
             return await self._reject_key(pending, wants_json=wants_json)
         if self.tool_discovery_enabled:
             return await self._begin_permissions(pending, api_key, wants_json=wants_json)
@@ -299,7 +300,7 @@ class OAuthCore:
         if pending is None or not _csrf_matches(pending.csrf_token, form_csrf, cookie_csrf):
             logger.info("rejected connect permission submission")
             return SubmitResult(kind="message", status_code=400, html=None)
-        retry = self._retry_after(client_ip)
+        retry = await self._retry_after(client_ip)
         if retry is not None:
             logger.info("connect form rate limit reached")
             return SubmitResult(kind="message", status_code=429, retry_after=retry)
@@ -387,7 +388,7 @@ class OAuthCore:
         if pending is None or not _csrf_matches(pending.csrf_token, form_csrf, cookie_csrf):
             logger.info("rejected manage submission")
             return self._json_or_message(wants_json, MANAGE_EXPIRED, 400)
-        retry = self._retry_after(client_ip)
+        retry = await self._retry_after(client_ip)
         if retry is not None:
             logger.info("manage form rate limit reached")
             if wants_json:
@@ -405,7 +406,7 @@ class OAuthCore:
                 await _invoke_validate_key(self.config.validate_key, submitted)
             except (InvalidApiKey, ValueError):
                 logger.info("API key rejected")
-                self._record_failure(client_ip)
+                await self._record_failure(client_ip)
                 return await self._reject_manage_key(pending, wants_json=wants_json)
             secret = self.box.encrypt(submitted.encode("utf-8"))
         elif keep_current and pending.current_secret:
@@ -439,7 +440,7 @@ class OAuthCore:
         if pending is None or not _csrf_matches(pending.csrf_token, form_csrf, cookie_csrf):
             logger.info("rejected manage permission submission")
             return SubmitResult(kind="message", status_code=400, html=None)
-        retry = self._retry_after(client_ip)
+        retry = await self._retry_after(client_ip)
         if retry is not None:
             logger.info("manage form rate limit reached")
             return SubmitResult(kind="message", status_code=429, retry_after=retry)
@@ -1279,17 +1280,31 @@ class OAuthCore:
                 return update
         return None
 
-    def _retry_after(self, client_ip: str) -> int | None:
+    async def retry_after_request(self, bucket: str, client_ip: str, max_hits: int) -> int | None:
+        """Count this request and return ``Retry-After`` seconds when the bucket is full."""
+
         now = self.clock()
         window = self.config.rate_limit.window.total_seconds()
-        hits = [stamp for stamp in self._failures.get(client_ip, []) if now - stamp < window]
-        self._failures[client_ip] = hits
-        if len(hits) < self.config.rate_limit.max_failures:
-            return None
-        return max(int(window - (now - hits[0])) + 1, 1)
+        retry = await self._limiter.retry_after(bucket, client_ip, max_hits=max_hits, window=window, now=now)
+        if retry is not None:
+            return retry
+        await self._limiter.hit(bucket, client_ip, window=window, now=now)
+        return None
 
-    def _record_failure(self, client_ip: str) -> None:
-        self._failures.setdefault(client_ip, []).append(self.clock())
+    async def _retry_after(self, client_ip: str) -> int | None:
+        now = self.clock()
+        window = self.config.rate_limit.window.total_seconds()
+        return await self._limiter.retry_after(
+            "signin",
+            client_ip,
+            max_hits=self.config.rate_limit.max_failures,
+            window=window,
+            now=now,
+        )
+
+    async def _record_failure(self, client_ip: str) -> None:
+        window = self.config.rate_limit.window.total_seconds()
+        await self._limiter.hit("signin", client_ip, window=window, now=self.clock())
 
     def _expired(self, expires_at: datetime) -> bool:
         return expires_at.timestamp() <= self.clock()
