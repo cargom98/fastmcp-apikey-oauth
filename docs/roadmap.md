@@ -37,7 +37,7 @@ Phase 1 does not publish to PyPI. It does not add SQLite, Redis, `/revoke`, or C
 
 For a server that restarts, runs more than one process, or must revoke a single user.
 
-- `SqliteTokenStore` and `RedisTokenStore` implementing the full `TokenStore` contract. Ciphertext only. Atomic `take_*`.
+- `SqliteTokenStore` implements the full `TokenStore` contract. Ciphertext only. Atomic `take_*`. `RedisTokenStore` is still later work.
 - Option A becomes the documented hosted default. Option B remains for single-process localhost.
 - SDK `/revoke` enabled (`RevocationOptions`). Revocation tests for both storage options, including Option B's `jti` denylist surviving a process restart when the store is SQLite or Redis.
 - `MultiFernet` rotation procedure: install the new key at the front, keep the old key until access and refresh TTLs have elapsed, then remove it. Option A re-encrypt path for the data key, with a test that a database file does not contain the plaintext API key before or after rotation.

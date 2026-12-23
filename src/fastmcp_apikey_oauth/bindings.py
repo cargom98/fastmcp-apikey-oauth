@@ -36,7 +36,18 @@ class SdkState:
 
 
 async def get_client(state: SdkState, client_id: str) -> OAuthClientInformationFull | None:
-    return state.clients.get(client_id)
+    cached = state.clients.get(client_id)
+    if cached is not None:
+        return cached
+    getter = getattr(state.core.store, "get_registered_client", None)
+    if not callable(getter):
+        return None
+    raw = await getter(client_id)
+    if not isinstance(raw, str) or not raw:
+        return None
+    client = OAuthClientInformationFull.model_validate_json(raw)
+    state.clients[client_id] = client
+    return client
 
 
 async def register_client(state: SdkState, client_info: OAuthClientInformationFull) -> None:
@@ -58,6 +69,9 @@ async def register_client(state: SdkState, client_info: OAuthClientInformationFu
         client_info.client_secret = None
         client_info.client_secret_expires_at = None
     state.clients[client_info.client_id] = client_info
+    putter = getattr(state.core.store, "put_registered_client", None)
+    if callable(putter):
+        await putter(client_info.client_id, client_info.model_dump_json())
 
 
 async def authorize(state: SdkState, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:

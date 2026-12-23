@@ -100,11 +100,11 @@ Rules for every implementation:
 - `put_transaction` / `pop_transaction` are single-use. The pop that loses the race returns `None`. `pop_transaction` runs after the API key is accepted.
 - The backend must not log values, keys, or hashes at info level. Hashes are still secrets for log retention purposes.
 - Option B's access and refresh methods may be no-ops that return `None`. `resolve_bearer` decrypts the token itself and then checks `jti_denied`. Codes and transactions still use the store.
-- `deny_jti` is required for Option B revocation. Phase 1's `MemoryStore` implements it in process memory, which does not survive a restart. Document that as "revocation lasts until restart" for the Phase 1 Fernet deployment. Phase 2 persists the denylist.
+- `deny_jti` is required for Option B revocation. `MemoryStore` implements it in process memory, which does not survive a restart. Document that as "revocation lasts until restart" for the default Fernet deployment. `SqliteTokenStore` persists the denylist until the denied token's expiry.
 
 `MemoryStore` is single-process and loses codes on restart. A restart during sign-in forces a new browser flow. That is acceptable for Phase 1 localhost. It is not acceptable for more than one worker.
 
-`SqliteTokenStore` and `RedisTokenStore` (Phase 2) implement the full protocol. SQLite uses WAL and a single writer. Redis uses `GETDEL` (or a Lua compare-and-delete) for `take_*`. Both store `secret` as the ciphertext the core already produced. Operators may put the database on an encrypted volume; the spec still requires application-level encryption so a database dump is not the API key.
+`SqliteTokenStore` implements the full protocol for a single host. Pass it as `token_store` to select Option A and keep grants, refresh tokens, the `jti` denylist, and dynamically registered clients across a restart. `MemoryStore` remains the default. SQLite uses WAL and a single writer. Every row payload is Fernet ciphertext under the same `fernet_keys` as the provider. Lookup ids are hashes of codes and tokens. The wrapping key is not written next to the database, and the file mode is `0600`. Redis is not shipped yet. Operators may put the database on an encrypted volume; application-level encryption is still required so a database dump is not the API key.
 
 A KMS envelope is a conforming `SecretBox` behind the core: the store still receives ciphertext. The interface does not grow a KMS-specific method in Phase 2. Operators who need KMS implement `SecretBox.encrypt` / `decrypt` and pass it to the core. `FernetSecretBox` and `MultiFernetSecretBox` ship with the library.
 

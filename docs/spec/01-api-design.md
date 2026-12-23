@@ -99,8 +99,8 @@ The library rate-limits calls so the form is not an oracle for testing stolen ke
 
 ### Token store and Fernet keys
 
-- `token_store` set: Option A. The store persists opaque tokens. The core encrypts the API key before the store sees it. See [Token storage](02-token-storage.md).
-- `token_store` omitted: Option B. Access and refresh tokens are Fernet tokens. A `MemoryStore` still holds single-use codes and pending transactions for the life of the process.
+- `token_store` set: Option A. The store persists opaque tokens. The core encrypts the API key before the store sees it. See [Token storage](02-token-storage.md). `SqliteTokenStore` keeps those records, revocations, and registered clients across a restart.
+- `token_store` omitted: Option B. Access and refresh tokens are Fernet tokens. A `MemoryStore` still holds single-use codes and pending transactions for the life of the process. That remains the default.
 - `fernet_keys` omitted (`None`): load the Fernet wrapping key from the OS keyring, or generate one on first run and save it there so tokens survive a restart. The keyring username is `fernet:{base_url}`, or `fernet:{keyring_id}` when `keyring_id` is set. That prefix keeps the entry apart from stdio API-key usernames `{service}:{env_var}`.
 - `fernet_keys` set: explicit override for remote or headless hosts, KMS-managed keys, and `MultiFernet` rotation. The keyring is not read.
 - `fernet_keys=[]` or any empty sequence: `ValueError`. An empty explicit argument does not fall back to the keyring.

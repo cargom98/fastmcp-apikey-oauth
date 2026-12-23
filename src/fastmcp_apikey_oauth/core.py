@@ -583,16 +583,16 @@ class OAuthCore:
             payload = self._decrypt_token(token, kind="access", now=now)
             if payload is None:
                 return None
-            if isinstance(self.store, MemoryStore) and self.store.jti_denied_sync(
-                str(payload["jti"]),
-                self._dt(now),
-            ):
+            denied = getattr(self.store, "jti_denied_sync", None)
+            if callable(denied) and denied(str(payload["jti"]), self._dt(now)):
                 return None
             return _credential_from_payload(self._overlay_payload_sync(payload))
-        if not isinstance(self.store, MemoryStore):
+        getter = getattr(self.store, "get_access_token_sync", None)
+        denied = getattr(self.store, "jti_denied_sync", None)
+        if not callable(getter) or not callable(denied):
             return None
-        record = self.store.get_access_token_sync(_token_hash(token), self._dt(now))
-        if record is None or self.store.jti_denied_sync(record.jti, self._dt(now)):
+        record = getter(_token_hash(token), self._dt(now))
+        if record is None or denied(record.jti, self._dt(now)):
             return None
         if not resources_match(record.resource, self.config.resource_url):
             return None
@@ -611,7 +611,8 @@ class OAuthCore:
     async def revoke(self, token: str) -> None:
         """Option A deletes the grant. Option B denies the presented token and its sibling until ``exp``.
 
-        The Option B denylist lives in process memory and is forgotten on restart.
+        The default Option B denylist lives in process memory and is forgotten on restart.
+        A persistent store keeps the denial until the token expires.
         """
 
         self._grace.pop(_token_hash(token), None)
@@ -1260,12 +1261,13 @@ class OAuthCore:
         return None
 
     def _grant_update_for_sync(self, payload: dict[str, Any]) -> GrantCredentialUpdate | None:
-        if not isinstance(self.store, MemoryStore):
+        getter = getattr(self.store, "get_grant_update_sync", None)
+        if not callable(getter):
             return None
         now = self._dt(self.clock())
         for key in _update_lookup_keys(payload):
-            update = self.store.get_grant_update_sync(key, now)
-            if update is not None:
+            update = getter(key, now)
+            if isinstance(update, GrantCredentialUpdate):
                 return update
         return None
 
