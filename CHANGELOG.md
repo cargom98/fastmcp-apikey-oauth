@@ -2,6 +2,16 @@
 
 All notable changes to `fastmcp-apikey-oauth` are listed here. The package version in `pyproject.toml` matches `fastmcp_apikey_oauth.__version__`.
 
+## Unreleased
+
+Hosted authorization servers now require a redirect allow-list, and the documented public configuration uses Option A with an external wrapping key.
+
+### Hosted redirect allow-list
+
+- A non-loopback `base_url` fails construction unless `allowed_redirects` is set, or the operator passes `allow_open_registration=True`.
+- Loopback issuers keep the previous rule: omitting `allowed_redirects` still allows loopback `http` or any `https` redirect. Loopback redirects stay allowed when the list is set.
+- The README and docs show the hosted configuration as Option A (`SqliteTokenStore`), `allowed_redirects`, and a wrapping key from the environment or KMS. Option B is documented as localhost-only.
+
 ## v0.12.0 — 2026-12-22
 
 Authorization-code exchange now requires PKCE, Dynamic Client Registration can restrict redirect URIs, and Option A grants can persist in an encrypted SQLite store across restarts. The README and HTML docs also cover install and update.

@@ -150,6 +150,7 @@ def test_https_remote_still_accepts_explicit_fernet_keys() -> None:
         base_url="https://mcp.example.com",
         validate_key=accept_key(),
         fernet_keys=[key],
+        allowed_redirects=["www.cursor.com"],
     )
     assert config.fernet_keys == (key,)
 

@@ -76,6 +76,7 @@ class ApiKeyOAuthProvider:
         form: FormOptions | None = None,
         rate_limit: RateLimit | None = None,
         allowed_redirects: Sequence[str] | None = None,
+        allow_open_registration: bool = False,
     ) -> None: ...
 ```
 
@@ -105,9 +106,9 @@ The library rate-limits calls so the form is not an oracle for testing stolen ke
 - `fernet_keys` set: explicit override for remote or headless hosts, KMS-managed keys, and `MultiFernet` rotation. The keyring is not read.
 - `fernet_keys=[]` or any empty sequence: `ValueError`. An empty explicit argument does not fall back to the keyring.
 - If the OS keyring backend is unavailable and `fernet_keys` is omitted, construction fails closed. There is no plaintext wrapping-key file and no silent in-memory plaintext store of API keys.
-- Localhost default for the README examples: Option B with the OS keyring wrapping key. Hosted defaults stay explicit `fernet_keys` or KMS, not a machine keyring.
+- Localhost default for the README examples: Option B with the OS keyring wrapping key. Option B is localhost-only. Hosted servers use Option A (`SqliteTokenStore`) and explicit `fernet_keys` from the environment or from KMS, not a machine keyring.
 
-`fernet_keys` is ordered like `MultiFernet`: the first key encrypts, every key decrypts. Non-loopback `base_url` deployments still accept explicit `fernet_keys`. They may use the keyring default only when a backend is actually available; remote hosts should pass `fernet_keys` from the environment or from KMS.
+`fernet_keys` is ordered like `MultiFernet`: the first key encrypts, every key decrypts. Non-loopback `base_url` deployments pass explicit `fernet_keys`. They may use the keyring default only when a backend is actually available; remote hosts should pass `fernet_keys` from the environment or from KMS. The wrapping key is not written to a plaintext file.
 
 ### `resource_url`
 
@@ -140,7 +141,7 @@ These defaults exist so a URL-only config works for the clients in [Client compa
 | `refresh_token_rotation` | `"rotate"` | Public clients must have rotated refresh tokens (MCP authorization). `"reuse"` is an explicit escape hatch for Kiro issue #11850. It is off by default. |
 | `refresh_reuse_grace` | 30 seconds | Claude Desktop's managed-MCP docs tell authorization servers that rotate refresh tokens to keep accepting the previous token for at least 30 seconds. |
 | `access_token_ttl` | 1 hour | Short-lived, matching the official simple-auth example's 3600 seconds. |
-| Redirect policy | Exact match against the registered list. Loopback HTTP or HTTPS only. Optional `allowed_redirects` of hostnames or exact URIs. | MCP rule. Cursor's documented web callback `https://www.cursor.com/agents/mcp/oauth/callback` is an HTTPS redirect a DCR client may register. The form shows that host. When `allowed_redirects` is omitted, any structurally valid redirect may register, which is the local default. Hosted servers should set the list. Loopback redirects stay allowed even when the list is set. |
+| Redirect policy | Exact match against the registered list. Loopback HTTP or HTTPS only. `allowed_redirects` of hostnames or exact URIs. | MCP rule. Cursor's documented web callback `https://www.cursor.com/agents/mcp/oauth/callback` is an HTTPS redirect a DCR client may register. The form shows that host. A non-loopback `base_url` requires `allowed_redirects`, unless `allow_open_registration=True`. Loopback issuers keep the local default: when `allowed_redirects` is omitted, any structurally valid redirect may register. Loopback redirects stay allowed even when the list is set. |
 
 `client_registration_options()` on the official-SDK adapter returns `ClientRegistrationOptions(enabled=True, valid_scopes=sorted(accepted_scopes))`. Setting `valid_scopes` is required once the operator enables that field: the SDK rejects registration of a scope outside the list. The default list is the four scopes above, plus any extra scopes the operator passed.
 

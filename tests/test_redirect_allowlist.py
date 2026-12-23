@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import importlib.util
+
 import pytest
 from tests.conftest import BASE_URL, accept_key
 
@@ -135,3 +137,78 @@ async def test_open_registration_without_an_allow_list(fernet_key: str) -> None:
     )
     await provider.register_client(remote)
     assert await provider.get_client("remote") is not None
+
+
+def test_hosted_issuer_requires_an_allow_list_or_opt_in(fernet_key: str) -> None:
+    from fastmcp_apikey_oauth.mcp import ApiKeyOAuthProvider
+
+    with pytest.raises(ValueError, match="allowed_redirects"):
+        ApiKeyOAuthProvider(
+            base_url="https://mcp.example.com",
+            validate_key=accept_key(),
+            fernet_keys=[fernet_key],
+        )
+    if importlib.util.find_spec("fastmcp") is None:
+        return
+    from fastmcp_apikey_oauth.fastmcp import ApiKeyOAuthProvider as FastMCPProvider
+
+    with pytest.raises(ValueError, match="allowed_redirects"):
+        FastMCPProvider(
+            base_url="https://mcp.example.com",
+            validate_key=accept_key(),
+            fernet_keys=[fernet_key],
+        )
+
+
+async def test_hosted_open_registration_opt_in_keeps_https_redirects(fernet_key: str) -> None:
+    from mcp.shared.auth import OAuthClientInformationFull
+    from pydantic import AnyUrl
+
+    from fastmcp_apikey_oauth.mcp import ApiKeyOAuthProvider
+
+    provider = ApiKeyOAuthProvider(
+        base_url="https://mcp.example.com",
+        validate_key=accept_key(),
+        fernet_keys=[fernet_key],
+        allow_open_registration=True,
+    )
+    remote = OAuthClientInformationFull(
+        client_id="remote",
+        redirect_uris=[AnyUrl("https://attacker.example/callback")],
+    )
+    await provider.register_client(remote)
+    assert await provider.get_client("remote") is not None
+
+
+async def test_hosted_allow_list_rejects_unlisted_https_redirect(fernet_key: str) -> None:
+    from mcp.server.auth.provider import RegistrationError
+    from mcp.shared.auth import OAuthClientInformationFull
+    from pydantic import AnyUrl
+
+    from fastmcp_apikey_oauth.mcp import ApiKeyOAuthProvider
+
+    provider = ApiKeyOAuthProvider(
+        base_url="https://mcp.example.com",
+        validate_key=accept_key(),
+        fernet_keys=[fernet_key],
+        allowed_redirects=["www.cursor.com"],
+    )
+    denied = OAuthClientInformationFull(
+        client_id="denied",
+        redirect_uris=[AnyUrl("https://attacker.example/callback")],
+    )
+    with pytest.raises(RegistrationError):
+        await provider.register_client(denied)
+    allowed = OAuthClientInformationFull(
+        client_id="cursor",
+        redirect_uris=[AnyUrl("https://www.cursor.com/agents/mcp/oauth/callback")],
+    )
+    await provider.register_client(allowed)
+    loopback = OAuthClientInformationFull(
+        client_id="local",
+        redirect_uris=[AnyUrl("http://127.0.0.1:9876/callback")],
+    )
+    await provider.register_client(loopback)
+    assert await provider.get_client("cursor") is not None
+    assert await provider.get_client("local") is not None
+    assert await provider.get_client("denied") is None

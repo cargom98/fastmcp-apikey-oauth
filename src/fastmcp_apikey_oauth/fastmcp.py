@@ -90,6 +90,7 @@ class ApiKeyOAuthProvider(OAuthProvider):
         form: FormOptions | None = None,
         rate_limit: RateLimit | None = None,
         allowed_redirects: Sequence[str] | None = None,
+        allow_open_registration: bool = False,
         list_tools: Any = None,
         mcp: Any = None,
         server: Any = None,
@@ -110,6 +111,7 @@ class ApiKeyOAuthProvider(OAuthProvider):
             form=form,
             rate_limit=rate_limit,
             allowed_redirects=allowed_redirects,
+            allow_open_registration=allow_open_registration,
         )
         self.config = config
         self._state = SdkState(OAuthCore(config, list_tools=list_tools))

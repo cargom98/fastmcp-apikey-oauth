@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Literal
 from fastmcp_apikey_oauth.keychain import KeychainUnavailable, get_or_create_wrapping_key
 from fastmcp_apikey_oauth.urls import (
     default_resource_url,
+    issuer_is_loopback,
     normalize_allowed_redirects,
     validate_base_url,
     validate_resource_url,
@@ -62,6 +63,7 @@ class ApiKeyOAuthConfig:
     form: FormOptions
     rate_limit: RateLimit
     allowed_redirects: tuple[str, ...] | None
+    allow_open_registration: bool
 
     @property
     def option_a(self) -> bool:
@@ -93,6 +95,7 @@ def parse_provider_args(
     form: FormOptions | None = None,
     rate_limit: RateLimit | None = None,
     allowed_redirects: Sequence[str] | None = None,
+    allow_open_registration: bool = False,
 ) -> ApiKeyOAuthConfig:
     """Validate constructor arguments. The issuer string is not rewritten."""
 
@@ -118,6 +121,14 @@ def parse_provider_args(
     scopes = DEFAULT_ACCEPTED_SCOPES if accepted_scopes is None else frozenset(accepted_scopes)
     if any(not scope or " " in scope for scope in scopes):
         raise ValueError("accepted_scopes entries must be non-empty and must not contain spaces")
+    if not isinstance(allow_open_registration, bool):
+        raise TypeError("allow_open_registration must be a bool")
+    redirects = normalize_allowed_redirects(None if allowed_redirects is None else tuple(allowed_redirects))
+    if not issuer_is_loopback(issuer) and redirects is None and not allow_open_registration:
+        raise ValueError(
+            "non-loopback base_url requires allowed_redirects, "
+            "or allow_open_registration=True to keep open Dynamic Client Registration"
+        )
     return ApiKeyOAuthConfig(
         base_url=issuer,
         validate_key=validate_key,
@@ -133,7 +144,8 @@ def parse_provider_args(
         accepted_scopes=scopes,
         form=form or FormOptions(),
         rate_limit=limit,
-        allowed_redirects=normalize_allowed_redirects(None if allowed_redirects is None else tuple(allowed_redirects)),
+        allowed_redirects=redirects,
+        allow_open_registration=allow_open_registration,
     )
 
 
