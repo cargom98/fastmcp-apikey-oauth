@@ -252,9 +252,9 @@
 uvx fastmcp-apikey-oauth proxy https://mcp.example.com/mcp --header Authorization</pre></div>
       <p><code>uvx</code> caches the resolved version. An unpinned <code>fastmcp-apikey-oauth</code> can keep using an older cached release after a new one is published. Run the latest release, or pin one:</p>
       <div class="code"><button class="copy" type="button">Copy</button><pre>uvx fastmcp-apikey-oauth@latest stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
-uvx fastmcp-apikey-oauth@0.14.0 stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
+uvx fastmcp-apikey-oauth@0.15.0 stdio --env-var FIRECRAWL_API_KEY -- npx -y firecrawl-mcp
 uvx fastmcp-apikey-oauth@latest proxy https://mcp.example.com/mcp --header Authorization
-uvx fastmcp-apikey-oauth@0.14.0 proxy https://mcp.example.com/mcp --header Authorization</pre></div>
+uvx fastmcp-apikey-oauth@0.15.0 proxy https://mcp.example.com/mcp --header Authorization</pre></div>
       <p>Clear a stale cache with:</p>
       <div class="code"><button class="copy" type="button">Copy</button><pre>uv cache clean fastmcp-apikey-oauth</pre></div>
 
@@ -266,7 +266,7 @@ uv tool list</pre></div>
 
       <h3>HTTP library in a project</h3>
       <p>Add the library to the Python project that hosts the HTTP MCP server. Use the extra that matches the SDK.</p>
-      <div class="code"><button class="copy" type="button">Copy</button><pre>uv add "fastmcp-apikey-oauth&gt;=0.14.0"
+      <div class="code"><button class="copy" type="button">Copy</button><pre>uv add "fastmcp-apikey-oauth&gt;=0.15.0"
 pip install "fastmcp-apikey-oauth[fastmcp]"
 pip install "fastmcp-apikey-oauth[mcp]"</pre></div>
       <p>Upgrade that project dependency with:</p>
@@ -494,7 +494,7 @@ provider = ApiKeyOAuthProvider(
     }
   }
 }</pre></div>
-      <p>Those examples leave the package unpinned. Prefer <code>fastmcp-apikey-oauth@latest</code>, or pin a version such as <code>fastmcp-apikey-oauth@0.14.0</code>, so a later release is not stuck behind the <code>uvx</code> cache. See <a href="#install">Install and update</a>.</p>
+      <p>Those examples leave the package unpinned. Prefer <code>fastmcp-apikey-oauth@latest</code>, or pin a version such as <code>fastmcp-apikey-oauth@0.15.0</code>, so a later release is not stuck behind the <code>uvx</code> cache. See <a href="#install">Install and update</a>.</p>
     </section>
 
     <section id="proxy">
@@ -519,7 +519,7 @@ uvx fastmcp-apikey-oauth proxy https://mcp.example.com/mcp --header X-API-Key</p
     }
   }
 }</pre></div>
-      <p>That example leaves the package unpinned. Prefer <code>fastmcp-apikey-oauth@latest</code>, or pin a version such as <code>fastmcp-apikey-oauth@0.14.0</code>, so a later release is not stuck behind the <code>uvx</code> cache. See <a href="#install">Install and update</a>.</p>
+      <p>That example leaves the package unpinned. Prefer <code>fastmcp-apikey-oauth@latest</code>, or pin a version such as <code>fastmcp-apikey-oauth@0.15.0</code>, so a later release is not stuck behind the <code>uvx</code> cache. See <a href="#install">Install and update</a>.</p>
     </section>
 
     <section id="keyring">
