@@ -68,6 +68,19 @@ def main() -> None:
             continue
         method = message.get("method")
         msg_id = message.get("id")
+        _record_method(method)
+        if method == "server/discover":
+            sys.stderr.write("Failed to validate request: 31 validation errors for ClientRequest\n")
+            sys.stderr.flush()
+            if msg_id is not None:
+                _send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": msg_id,
+                        "error": {"code": -32602, "message": "Invalid request parameters", "data": ""},
+                    }
+                )
+            continue
         if method == "initialize" and msg_id is not None:
             _send(
                 {
@@ -133,6 +146,14 @@ def main() -> None:
             _send({"jsonrpc": "2.0", "id": msg_id, "result": {}})
     if os.environ.get("FAKE_MCP_STAY_ALIVE") == "1":
         time.sleep(120)
+
+
+def _record_method(method: object) -> None:
+    path = os.environ.get("FAKE_MCP_METHOD_LOG")
+    if not path or not isinstance(method, str):
+        return
+    with Path(path).open("a", encoding="utf-8") as handle:
+        handle.write(method + "\n")
 
 
 def _record_start() -> int:

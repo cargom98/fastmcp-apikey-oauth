@@ -10,7 +10,9 @@ after the SDK has registered them.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Sequence
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from mcp.server.auth.handlers.metadata import MetadataHandler, ProtectedResourceMetadataHandler
@@ -19,6 +21,10 @@ from mcp.server.auth.settings import ClientRegistrationOptions, RevocationOption
 from mcp.shared.auth import ProtectedResourceMetadata
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict
 from starlette.routing import BaseRoute, Route
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+_DISCOVER = "server/discover"
+_METHOD_NOT_FOUND = -32601
 
 
 def preserved_url(value: str) -> AnyHttpUrl:
@@ -148,7 +154,113 @@ def finalize_starlette_app(app: Any, *, issuer: str, resource: str, accepted_sco
         resource=resource,
         accepted_scopes=accepted_scopes,
     )
+    wrap_legacy_discover(app)
     return app
+
+
+def sdk_answers_discover() -> bool:
+    """``mcp`` 2.x answers ``server/discover``. ``mcp`` 1.x does not."""
+
+    try:
+        major = int(version("mcp").split(".", 1)[0])
+    except (PackageNotFoundError, ValueError):
+        return False
+    return major >= 2
+
+
+def wrap_legacy_discover(app: Any) -> None:
+    """On ``mcp`` 1.x, reject ``server/discover`` before the SDK logs union errors.
+
+    The guard sits inside the existing bearer check, so an unauthenticated
+    probe still gets ``401``. The JSON-RPC Method not found reply lets a
+    2.4.1 client fall back to ``initialize``.
+    """
+
+    if sdk_answers_discover():
+        return
+    routes = getattr(getattr(app, "router", None), "routes", None)
+    if not isinstance(routes, list):
+        return
+    for route in routes:
+        path = getattr(route, "path", "")
+        if path not in {"/mcp", "/sse"}:
+            continue
+        endpoint = getattr(route, "app", None) or getattr(route, "endpoint", None)
+        if endpoint is None:
+            continue
+        inner = getattr(endpoint, "app", None)
+        if inner is None:
+            continue
+        endpoint.app = _LegacyDiscoverFallback(inner)
+
+
+class _LegacyDiscoverFallback:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http" or scope.get("method") != "POST":
+            await self.app(scope, receive, send)
+            return
+        body = await _read_body(receive)
+        message = _jsonrpc_object(body)
+        if isinstance(message, dict) and message.get("method") == _DISCOVER and message.get("id") is not None:
+            payload = json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message.get("id"),
+                    "error": {"code": _METHOD_NOT_FOUND, "message": "Method not found"},
+                },
+                separators=(",", ":"),
+            ).encode("utf-8")
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 200,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(payload)).encode("ascii")),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": payload})
+            return
+        await self.app(scope, _replay_body(body, receive), send)
+
+
+async def _read_body(receive: Receive) -> bytes:
+    chunks: list[bytes] = []
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":
+            break
+        chunk = message.get("body", b"")
+        if isinstance(chunk, bytes):
+            chunks.append(chunk)
+        if not message.get("more_body"):
+            break
+    return b"".join(chunks)
+
+
+def _replay_body(body: bytes, receive: Receive) -> Receive:
+    sent = False
+
+    async def replay() -> Any:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return await receive()
+
+    return replay
+
+
+def _jsonrpc_object(body: bytes) -> dict[str, Any] | None:
+    try:
+        loaded = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return loaded if isinstance(loaded, dict) else None
 
 
 def _route(path: str, endpoint: Any, previous: BaseRoute | None) -> Route:

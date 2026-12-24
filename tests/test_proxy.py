@@ -162,6 +162,41 @@ def test_key_status_and_delete_never_print_proxy_key(
     assert memory_keyring.get_password(KEYRING_SERVICE, proxy_credential_username(SERVICE, HEADER)) is None
 
 
+def test_proxy_discover_falls_back_without_calling_remote(tmp_path: Path) -> None:
+    server = FakeHttpMcp(api_key=API_KEY).start()
+    keyring_file = tmp_path / "keyring.json"
+    _seed_proxy_keyring(keyring_file, API_KEY, service=SERVICE, header=HEADER)
+    process = _start_proxy(tmp_path, server.url, keyring_file, service=SERVICE)
+    try:
+        started = time.monotonic()
+        _send(
+            process,
+            {
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "server/discover",
+                "params": {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    }
+                },
+            },
+        )
+        reply = _read_until_id(process, 9, timeout=2)
+        assert time.monotonic() - started < 1.5
+        assert reply["error"]["code"] == -32601
+        _handshake(process)
+        _send(process, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        listed = _read_until_id(process, 2, timeout=5)
+        names = [tool["name"] for tool in listed["result"]["tools"]]
+        assert "lookup_item" in names
+        assert API_KEY not in json.dumps([reply, listed])
+    finally:
+        _stop(process)
+        server.close()
+
+
 def test_proxy_fast_path_forwards_header_and_enforces_permissions(tmp_path: Path) -> None:
     server = FakeHttpMcp(api_key=API_KEY).start()
     keyring_file = tmp_path / "keyring.json"

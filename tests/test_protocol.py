@@ -701,6 +701,47 @@ async def _revoke(
     return response
 
 
+def _mcp_json(response: httpx.Response) -> dict[str, Any]:
+    text = response.text
+    if "data:" in text:
+        for line in text.splitlines():
+            if line.startswith("data:"):
+                loaded = json.loads(line[5:].strip())
+                assert isinstance(loaded, dict)
+                return loaded
+        raise AssertionError(text)
+    loaded = response.json()
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+async def _mcp_discover(client: httpx.AsyncClient, access_token: str | None) -> httpx.Response:
+    headers = {
+        "accept": "application/json, text/event-stream",
+        "content-type": "application/json",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "server/discover",
+    }
+    if access_token is not None:
+        headers["authorization"] = f"Bearer {access_token}"
+    return await client.post(
+        "/mcp",
+        headers=headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "server/discover",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": {"name": "generic", "version": "0"},
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                }
+            },
+        },
+    )
+
+
 async def _mcp_initialize_status(client: httpx.AsyncClient, access_token: str) -> int:
     initialized = await client.post(
         "/mcp",
@@ -735,6 +776,42 @@ def _option_b_jti(fernet_key: str, token: str) -> str:
     jti = payload.get("jti")
     assert isinstance(jti, str) and jti
     return jti
+
+
+@pytest.mark.parametrize("factory", _cases())
+async def test_server_discover_is_clean_for_sdk_2_or_legacy_fallback(
+    factory: Callable[..., Any],
+    fernet_key: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from fastmcp_apikey_oauth.discovery import sdk_answers_discover
+
+    app = factory(fernet_key)
+    client = await _client(app)
+    try:
+        denied = await _mcp_discover(client, None)
+        assert denied.status_code == 401
+        tokens = await _dance(client)
+        with caplog.at_level(logging.WARNING):
+            discovered = await _mcp_discover(client, tokens["access_token"])
+        assert discovered.status_code == 200, discovered.text
+        payload = _mcp_json(discovered)
+        assert API_KEY not in discovered.text
+        assert tokens["access_token"] not in discovered.text
+        if sdk_answers_discover():
+            result = payload.get("result")
+            assert isinstance(result, dict)
+            assert "2026-07-28" in result.get("supportedVersions", [])
+        else:
+            error = payload.get("error")
+            assert isinstance(error, dict)
+            assert error.get("code") == -32601
+            assert "validation errors for ClientRequest" not in caplog.text
+            assert "Failed to validate request" not in caplog.text
+        initialized = await _mcp_initialize_status(client, tokens["access_token"])
+        assert initialized == 200
+    finally:
+        await _close(client)
 
 
 @pytest.mark.parametrize("factory", _cases())

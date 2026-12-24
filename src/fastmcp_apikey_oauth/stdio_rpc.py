@@ -32,6 +32,8 @@ from fastmcp_apikey_oauth.redact import register_secret, scrub
 _PROTOCOL_VERSION = "2025-06-18"
 _PROBE_TIMEOUT = 30.0
 _DENIED = "Tool is not permitted"
+_DISCOVER = "server/discover"
+_METHOD_NOT_FOUND = -32601
 _SETUP_TOOL = "connect_api_key"
 _UPDATE_TOOL = MANAGE_TOOL_NAME
 _UPDATE_TOOL_FALLBACK = "fastmcp_update_api_key_and_permissions"
@@ -205,6 +207,8 @@ def run_permission_proxy(
                     break
                 method = message.get("method")
                 msg_id = message.get("id")
+                if _answer_discover(message, client_writer):
+                    continue
                 if method == "tools/call":
                     params = message.get("params")
                     name = params.get("name") if isinstance(params, dict) else None
@@ -398,6 +402,29 @@ def _filter_list_response(message: dict[str, Any], policy: ToolPermissionPolicy 
 
 def _error(msg_id: Any, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32001, "message": message}}
+
+
+def _answer_discover(message: Mapping[str, Any], writer: _FrameWriter) -> bool:
+    """Keep ``server/discover`` off a handshake-era child.
+
+    MCP Python SDK 2.4.1 probes this method first. SDK 1.x does not know it, so
+    forwarding the probe makes that child print one validation error per known
+    request type. This wrapper speaks the initialize handshake, so it answers
+    Method not found and lets a ``mode='auto'`` client fall back cleanly.
+    """
+
+    if message.get("method") != _DISCOVER:
+        return False
+    msg_id = message.get("id")
+    if msg_id is not None:
+        writer.send(
+            {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": _METHOD_NOT_FOUND, "message": "Method not found"},
+            }
+        )
+    return True
 
 
 def _id_key(msg_id: Any) -> Any:
@@ -782,6 +809,8 @@ def _handle_setup_message(
         return
     if method == "notifications/initialized":
         return
+    if _answer_discover(message, writer):
+        return
     if method == "ping" and msg_id is not None:
         writer.send({"jsonrpc": "2.0", "id": msg_id, "result": {}})
         return
@@ -940,6 +969,8 @@ def _forward_client_message(
 ) -> None:
     method = message.get("method")
     msg_id = message.get("id")
+    if _answer_discover(message, client_writer):
+        return
     if method == "tools/call":
         params = message.get("params")
         name = params.get("name") if isinstance(params, dict) else None
@@ -1524,6 +1555,8 @@ def _recover_failed_setup_start(
 def _handle_starting_message(message: dict[str, Any], writer: _FrameWriter, state: _RuntimeState) -> None:
     method = message.get("method")
     msg_id = message.get("id")
+    if _answer_discover(message, writer):
+        return
     if method == "initialize" and msg_id is not None:
         params = message.get("params")
         state.initialize_params = dict(params) if isinstance(params, dict) else {}
@@ -1567,6 +1600,8 @@ def _handle_recover_message(message: dict[str, Any], *, writer: _FrameWriter, st
         state.initialize_answered = True
         return
     if method == "notifications/initialized":
+        return
+    if _answer_discover(message, writer):
         return
     if method == "ping" and msg_id is not None:
         writer.send({"jsonrpc": "2.0", "id": msg_id, "result": {}})
