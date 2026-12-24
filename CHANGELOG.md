@@ -2,7 +2,9 @@
 
 All notable changes to `fastmcp-apikey-oauth` are listed here. The package version in `pyproject.toml` matches `fastmcp_apikey_oauth.__version__`.
 
-## Unreleased
+## v0.15.0 — 2026-12-24
+
+The stdio launcher, the remote proxy, and the `mcp` 1.x HTTP adapter answer `server/discover` with JSON-RPC Method not found instead of forwarding that probe to a child on MCP SDK 1.x. A `mode='auto'` client such as one using MCP Python SDK 2.4.1 falls back to `initialize`.
 
 ### Stdio `server/discover`
 
