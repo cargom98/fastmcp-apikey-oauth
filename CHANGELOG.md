@@ -2,6 +2,14 @@
 
 All notable changes to `fastmcp-apikey-oauth` are listed here. The package version in `pyproject.toml` matches `fastmcp_apikey_oauth.__version__`.
 
+## Unreleased
+
+### Stdio `server/discover`
+
+- MCP Python SDK 2.4.1 probes `server/discover` before `initialize`. With a stored API key, the stdio launcher used to queue that probe until the handshake, then forward it to the child. A child on MCP SDK 1.27.0 does not know the method, prints one validation error per known request type, and the client waits out the probe timeout first.
+- The launcher now answers `server/discover` with JSON-RPC Method not found and does not send it to the child. A `mode='auto'` client falls back to `initialize`. Older clients that start with `initialize` are unchanged. The same reply is used by `proxy`, including while `/connect` is pending.
+- On `mcp` 1.x, the HTTP adapter returns that same Method not found for an authenticated `server/discover` so the SDK does not log the union validation errors. `mcp` 2.x still answers `server/discover` itself. Unauthenticated probes still get `401`.
+
 ## v0.14.0 — 2026-12-23
 
 **Breaking change:** loopback is only `localhost`, `127.0.0.1`, and `::1`. A `base_url` of `https://app.localhost` is a non-loopback issuer and requires `allowed_redirects` unless `allow_open_registration=True`. Token exchange now requires the token request `redirect_uri` to match the authorization code.
