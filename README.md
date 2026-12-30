@@ -8,6 +8,8 @@ Keep upstream API keys out of `mcp.json`. This package covers three MCP shapes: 
 
 The visual docs page is [`docs/index.html`](docs/index.html). It is self-contained and also opens from a local `file://` URL. Package: [PyPI](https://pypi.org/project/fastmcp-apikey-oauth/). Source: [GitHub](https://github.com/cargom98/fastmcp-apikey-oauth).
 
+Read the architecture walkthrough in [Keep API Keys Out of mcp.json With an OAuth Facade](https://www.gomezmera.io/blog/keep-api-keys-out-of-mcp-json-with-an-oauth-facade/) on gomezmera.io.
+
 ## Three ways to use `fastmcp-apikey-oauth`
 
 | | 1. In-process Python library | 2. Universal `stdio` CLI wrapper | 3. Remote HTTP `proxy` |
